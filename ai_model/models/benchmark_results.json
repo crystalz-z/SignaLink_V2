@@ -1,0 +1,16 @@
+{
+  "fp16": {
+    "accuracy": 0.28735632183908044,
+    "avg_latency_ms": 15.61765597729098,
+    "p95_latency_ms": 21.05786499887472,
+    "model_size_kb": 4725.74609375,
+    "n_samples": 870
+  },
+  "int8": {
+    "accuracy": 0.2747126436781609,
+    "avg_latency_ms": 16.47892356355107,
+    "p95_latency_ms": 21.90265000535873,
+    "model_size_kb": 2833.9765625,
+    "n_samples": 870
+  }
+}

@@ -1,0 +1,79 @@
+## Claude Pro setup for this project
+
+Quick honest note: model/plan details can change, so I checked Anthropic's current guidance rather than going from memory.
+
+**Which model to use:** Default to **Claude Sonnet 5** for this project — it's what we've been using throughout this whole conversation (Flutter debugging, Gradle errors, Python training scripts, dataset troubleshooting), and Anthropic's own guidance is that Sonnet is the right choice for most coding and analysis work, with Opus reserved for genuinely hard reasoning tasks. Your Pro plan includes both.
+
+**When to switch to Opus 4.8:** Pro plans meter Opus more strictly than Sonnet (Opus has its own separate weekly cap on top of the shared 5-hour window), so don't default to it. Reach for it selectively for:
+- Genuinely tricky architecture decisions (e.g., deciding your Riverpod state structure, or the WLASL/sequence-model discussion we had)
+- Writing/polishing dissertation prose where nuance matters more than speed
+- A hard bug that Sonnet has failed to fix after 2-3 attempts
+
+**Practical usage tips for your workflow specifically:**
+- You're already doing the right thing by keeping this all in one long conversation/project rather than starting fresh each time — that's exactly what Anthropic recommends for context continuity
+- If you hit your 5-hour session limit mid-debugging-session, it resets on a rolling 5-hour window, not a hard daily count — just wait it out or switch to a smaller-scope task in the meantime
+- Model switching mid-conversation is fine and doesn't lose context, so switching to Opus for one hard question then back to Sonnet is totally normal
+
+For anything more specific about your exact plan limits or billing, https://support.claude.com is the authoritative source, since these details do shift over time.
+
+---
+
+## Full project summary — SignaLink so far
+
+### Project identity
+**SignaLink** — real-time, offline ASL alphabet recognition app. Bachelor's final year project, University of Sunderland. Flutter (cross-platform) + Python/TensorFlow (training) + TensorFlow Lite (on-device inference). Deadline-driven, currently mid-build.
+
+### 1. Architecture decisions made
+- **State management:** Riverpod (over Provider/Bloc) — chosen for testability and clean separation from your existing services/screens/widgets structure
+- **Folder structure:** kept your original `ARCHITECTURE.md` layout, added only `core/routes/` and `providers/` as new additions
+- **Scope decision:** alphabet-only fingerspelling for the core deliverable. Explicitly **not** attempting word/sentence recognition this term (that needs sequence models + WLASL/MS-ASL datasets — different architecture entirely) — this became a properly-cited **Future Work** section instead
+
+### 2. Flutter app — built and working
+**Fully implemented, matching your Figma exports exactly:**
+- Theme system (`app_colors.dart`, `app_theme.dart`) — full light/dark support, mint-teal palette, zero hardcoded colors in widgets
+- Named routing (`app_routes.dart`)
+- `main.dart` / `app.dart` — Riverpod `ProviderScope` wiring
+- **Splash Screen** — gradient background, hand icon, tagline, auto-advance
+- **Camera Permission Screen** — icon, trust badge, Allow/Not Now actions
+- **Home Screen** — greeting, avatar, gradient CTA card, stat cards, features list, bottom nav
+- Reusable widgets: `GradientActionCard`, `StatCard`, `FeatureTile`, `AppBottomNav`
+- Placeholder stubs (compile, don't crash): Recognition, History, Settings (Settings has a working dark-mode toggle)
+
+**Received but not yet coded** (waiting on your go-ahead): Recognition Screen, Recognition Success, Camera Error, Loading AI — all four Figma exports logged and understood.
+
+**New branding received but not yet applied:** new ILY-hand + circuit-board logo, new Profile Screen concept (consumer-facing, no student ID fields) — queued, not built yet, per your explicit "don't generate yet" instruction.
+
+### 3. Environment setup — the long debugging arc
+This took a lot of back-and-forth, now resolved:
+- Fixed missing `flutter_riverpod` dependency
+- Fixed `camera` package version conflicts against Dart SDK (went through several iterations: `0.9.3+1` → `0.10.6` → `0.11.2` → eventually root-caused as **Flutter itself being 11 months out of date**)
+- **Upgraded Flutter 3.35.1 → 3.44.6** (Dart 3.9 → 3.12), which resolved the whole camera/AGP8 namespace error chain at once
+- Fixed a corrupted Android NDK download (deleted, let Gradle re-fetch)
+- Android emulator got stuck mid-launch — **intentionally parked**, not blocking, since Windows Desktop build works fine for all current UI work
+
+### 4. AI training pipeline — built, dataset ready, training in progress
+**Delivered scripts** (in `ai_model/training/`): `train_model.py` (MobileNetV2 transfer learning, freeze→fine-tune), `convert_to_tflite.py` (FP16 + INT8 quantization), `benchmark_tflite.py` (accuracy/latency/size comparison table for your dissertation), `dataset_audit.py` (skin-tone diversity audit for FR5, using the `skin-tone-classifier` package — with an honest caveat that it's built for faces, not hands).
+
+**Dataset:**
+- Main training set: Kaggle `grassknoted/asl-alphabet` (87,000 images, 29 classes) ✅ downloaded and correctly organized into `ai_model/dataset/train/`
+- Held-out real-world test set: Kaggle `danrasband/asl-alphabet-test` ✅ organized into `ai_model/dataset/test_real_world/` — used only for honest evaluation, never trained on
+- Went through a folder-organization mix-up (I mistakenly had you delete the real dataset thinking it was a duplicate) — recovered by redownloading, this time verified image counts before any deletion
+
+**Training status:** Started locally on CPU — first epoch showed ~25-30 min/epoch, which would mean 8-9 hours total. **Currently moving to Google Colab** for free GPU acceleration: dataset zipped locally, in progress of uploading to Google Drive (`SignaLink/dataset/`), Colab notebook being set up to mount Drive and run training there instead.
+
+### 5. Dissertation-relevant groundwork already laid
+- Citable dataset choices (main + held-out real-world test set — a deliberate generalization-testing setup, not just train/val split)
+- FP16 vs INT8 quantization comparison built into the pipeline (matches your marking guide's explicit ask)
+- Skin-tone diversity audit module (FR5) with proper citation (Rejón Pina & Ma, 2023)
+- Full Future Work section drafted with Harvard citations (Li et al. 2020 — WLASL; Joze & Koller 2019 — MS-ASL)
+- Demo/screencast practice guidance given (Lifeprint.com, mirror practice, scripted sequence for the screencast)
+
+### 6. Immediate next steps once you're ready
+1. Finish Drive upload → run training in Colab
+2. Once trained: convert to TFLite, benchmark FP16 vs INT8
+3. Build the four new screens (Recognition, Recognition Success, Camera Error, Loading AI) from Figma exports
+4. Apply new logo + build new Profile screen (once you say "generate")
+5. Wire the real `.tflite` model into `tflite_service.dart` / `recognition_service.dart`
+6. Eventually revisit the Android emulator for final on-device testing
+
+Let me know what you'd like to tackle next.

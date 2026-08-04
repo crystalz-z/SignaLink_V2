@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Training outputs
+*.keras
+checkpoint_stage1.keras
+checkpoint_stage2.keras
+signalink_asl_model.keras
+
+# Training logs
+*.log
+training_log.csv
+retrain.log
+progress.json
+
+# Large datasets
+ai_model/dataset/
+
+# ZIP archives
+*.zip
+
+# Operating System
+.DS_Store
+Thumbs.db
+
+# VS Code
+.vscode/
+
+# Flutter build
+flutter_app/build/
+flutter_app/android/build/
+
+# Dart
+.dart_tool/
+
+# Claude
+.claude/scheduled_tasks.lock
+
+# Keep deployed TFLite models
+!flutter_app/assets/model/*.tflite
+!ai_model/tflite/*.tflite
+
+# Keep class labels
+!flutter_app/assets/model/class_indices.json
+!ai_model/models/class_indices.json
+

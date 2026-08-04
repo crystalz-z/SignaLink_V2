@@ -1,0 +1,31 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//tmp/**)",
+      "PowerShell(Get-Process | Where-Object { $_.ProcessName -match 'dart|flutter' } | Select-Object Id,ProcessName,CPU,StartTime | Format-Table -AutoSize)",
+      "Bash(timeout 8 curl -sI https://pub.dev)",
+      "Bash(timeout 8 curl -sI https://storage.googleapis.com)",
+      "Read(//c/Program Files/flutter/bin/cache/**)",
+      "Bash(sleep 3; cat /tmp/flutter_run.log 2>&1 | tail -50)",
+      "Bash(tail -80 /tmp/flutter_run.log 2>&1)",
+      "Bash(grep -iE \"exception|error|overflow|fail\" /tmp/flutter_run.log | grep -viE \"PostBuildEvent|Deleting|InitializeBuildStatus|errorlevel|IosUsbArtifacts|0 Error\" | tail -40)",
+      "Bash(grep -n \"EXCEPTION\\\\|FlutterError\\\\|Unhandled\" /tmp/flutter_run.log | tail -30)",
+      "Bash(pip show *)",
+      "Bash(P=\"/c/Users/Khwa Nyo Thwe/AppData/Local/Pub/Cache/hosted/pub.dev/tflite_flutter-0.11.0\" *)",
+      "Read(//c/Users/Khwa Nyo Thwe/AppData/Local/Pub/Cache/hosted/pub.dev/tflite_flutter-0.11.0/lib/**)",
+      "Read(//c/Users/Khwa Nyo Thwe/AppData/Local/Pub/Cache/hosted/pub.dev/tflite_flutter-0.11.0/windows/**)",
+      "Read(//c/Users/Khwa Nyo Thwe/AppData/Local/Pub/Cache/hosted/pub.dev/tflite_flutter-0.11.0/**)",
+      "Read(//c/Users/Khwa Nyo Thwe/AppData/Local/Pub/Cache/hosted/pub.dev/tflite_flutter-0.11.0/lib/src/bindings/**)",
+      "Bash(/c/AndroidSdk/Sdk/platform-tools/adb.exe -s emulator-5554 shell wm size)",
+      "Bash(/c/AndroidSdk/Sdk/platform-tools/adb.exe -s emulator-5554 exec-out screencap -p)",
+      "Bash(/c/AndroidSdk/Sdk/platform-tools/adb.exe -s emulator-5554 shell input tap 540 1481 *)",
+      "Bash(/c/AndroidSdk/Sdk/platform-tools/adb.exe -s emulator-5554 shell input keyevent KEYCODE_HOME)",
+      "Bash(/c/AndroidSdk/Sdk/platform-tools/adb.exe -s emulator-5554 shell am start -n com.example.flutter_app/.MainActivity)",
+      "Bash(/c/AndroidSdk/Sdk/platform-tools/adb.exe -s emulator-5554 shell dumpsys window)",
+      "Bash(/c/AndroidSdk/Sdk/platform-tools/adb.exe -s emulator-5554 shell input swipe 540 1481 540 1481 100)"
+    ],
+    "additionalDirectories": [
+      "\\tmp"
+    ]
+  }
+}
