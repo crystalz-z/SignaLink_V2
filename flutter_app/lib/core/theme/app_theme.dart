@@ -99,6 +99,23 @@ class AppTheme {
         ),
       ),
 
+      // Previously unset, so every OutlinedButton in the app (Recognition's
+      // Pause/Resume, User Guide, Camera Error, Splash, Recognition
+      // Success) fell back to Material 3's own defaults instead of matching
+      // ElevatedButton's sizing/shape — the "inconsistent button sizes"
+      // this mirrors.
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: colorScheme.primary,
+          side: BorderSide(color: colorScheme.primary),
+          minimumSize: const Size.fromHeight(56),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
+      ),
+
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: textSecondary,

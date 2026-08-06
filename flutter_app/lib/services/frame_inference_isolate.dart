@@ -116,6 +116,41 @@ Uint8List encodePreviewJpeg(Uint8List rgbBytes) {
   return Uint8List.fromList(img.encodeJpg(image, quality: 85));
 }
 
+/// Converts a single raw camera frame into the same center-cropped, resized
+/// RGB buffer [_runFrameInference] produces for CNN inference — factored
+/// out so the MediaPipe pipeline (see recognition_router.dart's
+/// `buildCapturePreviewRgb`), which doesn't need an RGB buffer for
+/// inference itself, can still produce a real captured-frame thumbnail
+/// without duplicating the crop/resize math. Takes a positional record
+/// `(cameraFrame, sensorOrientation)` — a single-argument shape — so it can
+/// be called via `compute()` directly, off the UI isolate, since this is
+/// only ever invoked at capture-lock-in time (not per-frame) but still
+/// does real per-pixel YUV conversion work worth keeping off the UI thread.
+Uint8List cameraFrameToCroppedRgb((RawCameraFrame, int) args) {
+  final (cameraFrame, sensorOrientation) = args;
+  var rgbImage = _toRgbImage(cameraFrame);
+  if (sensorOrientation != 0) {
+    rgbImage = img.copyRotate(rgbImage, angle: sensorOrientation);
+  }
+  final side = rgbImage.width < rgbImage.height
+      ? rgbImage.width
+      : rgbImage.height;
+  final cropped = img.copyCrop(
+    rgbImage,
+    x: (rgbImage.width - side) ~/ 2,
+    y: (rgbImage.height - side) ~/ 2,
+    width: side,
+    height: side,
+  );
+  final resized = img.copyResize(
+    cropped,
+    width: TFLiteService.inputSize,
+    height: TFLiteService.inputSize,
+    interpolation: img.Interpolation.linear,
+  );
+  return resized.getBytes(order: img.ChannelOrder.rgb);
+}
+
 /// Runs frame preprocessing and inference on a single, persistent background
 /// isolate — spawned once and reused for every frame — so the UI isolate
 /// (and the camera preview it renders) never blocks on image conversion,
@@ -264,10 +299,6 @@ FrameInferenceResult _runFrameInference(
   final letter = bestIndex < input.labels.length
       ? input.labels[bestIndex]
       : '?';
-
-  // TEMP DIAGNOSTIC (see conversation): raw output array for live debugging.
-  print('[RAWOUT] letter=$letter conf=${confidence.toStringAsFixed(2)} '
-      'out=${output.toList()}');
 
   return FrameInferenceResult(
     letter: letter,

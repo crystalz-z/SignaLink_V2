@@ -1,7 +1,7 @@
-// TODO: Add hand-sign illustration images to assets/images/signs/
-// Naming: A.png, B.png, ... Z.png, del.png, nothing.png, space.png
-// Until images are added, the grid shows icon placeholders.
-// Image size recommendation: 200x220px, transparent background.
+// Hand-sign reference images live in assets/images/signs/
+// Naming: A.png, B.png, ... Z.png, del.png, space.png (28 files total,
+// matching landmark_labels.json's 28 classes exactly — no "nothing" class,
+// since the landmark model has none; see mediapipe_service.dart).
 
 import 'dart:convert';
 
@@ -9,14 +9,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import '../../core/theme/app_colors.dart';
 
-const _labelsAsset = 'assets/model/class_indices.json';
+const _labelsAsset = 'assets/model/landmark_labels.json';
 
 String _displayLabel(String label) {
   switch (label) {
     case 'del':
       return 'DELETE';
-    case 'nothing':
-      return 'NOTHING/IDLE';
     case 'space':
       return 'SPACE';
     default:
@@ -24,11 +22,11 @@ String _displayLabel(String label) {
   }
 }
 
-/// A reference grid of every sign the on-device model recognizes. The list
-/// is read from assets/model/class_indices.json at runtime — the same
-/// source of truth TFLiteService uses for label mapping — rather than
-/// hardcoded, so it can never drift out of sync with the actual trained
-/// model.
+/// A reference grid of every sign the on-device landmark model recognizes.
+/// The list is read from assets/model/landmark_labels.json at runtime — the
+/// same source of truth LandmarkTFLiteService uses for label mapping —
+/// rather than hardcoded, so it can never drift out of sync with the actual
+/// trained model.
 class LearnSignsScreen extends StatefulWidget {
   const LearnSignsScreen({super.key});
 

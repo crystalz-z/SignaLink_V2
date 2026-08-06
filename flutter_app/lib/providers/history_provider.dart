@@ -1,24 +1,36 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive_ce_flutter/hive_flutter.dart';
 import '../models/history_entry.dart';
 
 /// Logged recognition results, newest first. Populated whenever the user
-/// taps "Save to History" on the Recognition Success screen.
+/// taps "Save to History" (on the Recognition Success screen, for a single
+/// letter, or on the Recognition screen's Current Word card, for a whole
+/// spelled word). Persisted to the 'history' Hive box (opened in
+/// main.dart), so it survives app restarts.
 class HistoryNotifier extends Notifier<List<HistoryEntry>> {
+  Box get _box => Hive.box('history');
+
   @override
-  List<HistoryEntry> build() => [];
+  List<HistoryEntry> build() {
+    return _box.values
+        .map((raw) => HistoryEntry.fromMap(Map<String, dynamic>.from(raw as Map)))
+        .toList()
+        .reversed
+        .toList();
+  }
 
   void add(String letter, double confidence) {
-    state = [
-      HistoryEntry(
-        letter: letter,
-        confidence: confidence,
-        timestamp: DateTime.now(),
-      ),
-      ...state,
-    ];
+    final entry = HistoryEntry(
+      letter: letter,
+      confidence: confidence,
+      timestamp: DateTime.now(),
+    );
+    _box.add(entry.toMap());
+    state = [entry, ...state];
   }
 
   void clear() {
+    _box.clear();
     state = [];
   }
 }

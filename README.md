@@ -1,5 +1,4 @@
-
-# SignaLink
+# SignaLink_V2
 
 Real-Time Cross-Platform Sign Language Recognition System Using Edge AI and Computer Vision
 

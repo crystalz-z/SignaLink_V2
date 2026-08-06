@@ -43,6 +43,34 @@ dependencies:
   cupertino_icons: ^1.0.8
   tflite_flutter: ^0.11.0
   image: ^4.3.0
+  # MediaPipe Hand Landmarker task, JNI-bridged. Android only — no iOS or
+  # Windows binding, so Windows keeps using the existing CNN pipeline via
+  # camera_windows, and iOS keeps using it too until a hand-landmark plugin
+  # with iOS support exists. (google_mlkit_hands does not exist — ML Kit has
+  # no hand-landmark API; this is the real Flutter package for it.)
+  #
+  # hand_detection (raw-TFLite reimplementation, x86_64-capable) was tried
+  # as an alternative to unblock testing on the x86_64 Android emulator, but
+  # its opencv_dart/dartcv4 dependency has a Windows build-hook bug: the
+  # native-asset build script doesn't quote paths containing spaces, so it
+  # fails on any Windows username with a space in it ("'C:\Users\Khwa' is
+  # not recognized..."). Abandoned in favor of testing on a physical arm64
+  # device instead.
+  #
+  # Vendored locally (based on 2.2.0) with a patch to fix a rotation bug:
+  # the upstream plugin never physically rotates the camera bitmap before
+  # handing it to MediaPipe, relying solely on
+  # ImageProcessingOptions.setRotationDegrees() — which did not reorient
+  # results correctly, so landmarks came back rotated relative to the
+  # actual hand position. See third_party/hand_landmarker_patched/README.md.
+  hand_landmarker:
+    path: third_party/hand_landmarker_patched
+  # Local persistence (history, per-letter capture log, settings). Pure
+  # Dart/no platform channels, so it works identically on Android and
+  # Windows. Using the hive_ce fork, not the original hive/hive_flutter —
+  # the original hasn't published a stable release in ~5 years; hive_ce is
+  # the actively maintained, API-compatible community continuation.
+  hive_ce_flutter: ^2.3.4
 
 dev_dependencies:
   flutter_test:

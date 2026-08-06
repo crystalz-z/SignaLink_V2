@@ -128,9 +128,9 @@ class SettingsScreen extends ConsumerWidget {
                   value: themeMode == ThemeMode.dark,
                   activeTrackColor: AppColors.darkPrimary,
                   onChanged: (value) {
-                    ref.read(themeModeProvider.notifier).state = value
-                        ? ThemeMode.dark
-                        : ThemeMode.light;
+                    ref
+                        .read(themeModeProvider.notifier)
+                        .setThemeMode(value ? ThemeMode.dark : ThemeMode.light);
                   },
                 ),
               ],
@@ -179,6 +179,8 @@ class SettingsScreen extends ConsumerWidget {
                 Divider(height: 32, color: dividerColor),
                 Row(
                   children: [
+                    Icon(Icons.offline_bolt_rounded, color: textMuted, size: 20),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -193,16 +195,12 @@ class SettingsScreen extends ConsumerWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Never use network for recognition',
+                            'Recognition always runs fully on-device — '
+                            'there is no network mode to switch to.',
                             style: TextStyle(color: textMuted, fontSize: 13),
                           ),
                         ],
                       ),
-                    ),
-                    Switch(
-                      value: settings.offlineMode,
-                      activeTrackColor: AppColors.darkPrimary,
-                      onChanged: null,
                     ),
                   ],
                 ),
