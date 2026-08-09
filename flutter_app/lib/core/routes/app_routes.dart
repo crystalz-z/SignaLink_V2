@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../screens/splash/splash_screen.dart';
+import '../../screens/auth/auth_screen.dart';
 import '../../screens/camera_permission/camera_permission_screen.dart';
 import '../../screens/home/home_screen.dart';
 import '../../screens/loading_ai/loading_ai_screen.dart';
@@ -22,6 +23,7 @@ class AppRoutes {
   static const String splash = '/';
   static const String cameraPermission = '/camera-permission';
   static const String home = '/home';
+  static const String auth = '/auth';
   static const String loadingAi = '/loading-ai';
   static const String recognition = '/recognition';
   static const String recognitionSuccess = '/recognition-success';
@@ -42,6 +44,8 @@ class AppRoutes {
         return _fade(const CameraPermissionScreen());
       case home:
         return _fade(const HomeScreen());
+      case auth:
+        return _fade(const AuthScreen());
       case loadingAi:
         return _fade(const LoadingAiScreen());
       case recognition:

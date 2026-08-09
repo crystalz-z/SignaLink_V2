@@ -1,70 +1,80 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../models/settings_models.dart';
+import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'auth_provider.dart';
 
 class ProfileState {
   final String name;
   final String email;
-  final DateTime memberSince;
-  final SignLanguage preferredLanguage;
+  final String? avatarPath;
 
   const ProfileState({
     required this.name,
     required this.email,
-    required this.memberSince,
-    this.preferredLanguage = SignLanguage.asl,
+    this.avatarPath,
   });
 
   String get initials {
-    final parts = name.trim().split(RegExp(r'\s+'));
-    if (parts.isEmpty || parts.first.isEmpty) return '?';
-    final first = parts.first[0];
-    final last = parts.length > 1 && parts.last.isNotEmpty
-        ? parts.last[0]
-        : '';
-    return (first + last).toUpperCase();
+    final trimmed = name.trim();
+    return trimmed.isEmpty ? '?' : trimmed[0].toUpperCase();
   }
 
-  ProfileState copyWith({
-    String? name,
-    String? email,
-    SignLanguage? preferredLanguage,
-  }) {
+  ProfileState copyWith({String? name, String? email, String? avatarPath}) {
     return ProfileState(
       name: name ?? this.name,
       email: email ?? this.email,
-      memberSince: memberSince,
-      preferredLanguage: preferredLanguage ?? this.preferredLanguage,
+      avatarPath: avatarPath ?? this.avatarPath,
     );
   }
 }
 
-/// The signed-in user's profile, edited from the Profile screen.
-///
-/// TODO(auth): SignaLink has no backend/auth yet, so this is local-only
-/// state seeded with a placeholder identity. Replace with a real user
-/// session once an auth service exists.
+/// The signed-in user's editable profile — name/email/avatarPath, read
+/// from and written to their record in the 'users' Hive box (see
+/// auth_provider.dart), keyed by [currentUserProvider]'s userId. Edited
+/// from the Profile screen, reached only via the Settings profile card.
 class ProfileNotifier extends Notifier<ProfileState> {
-  @override
-  ProfileState build() => ProfileState(
-    name: 'Alex Johnson',
-    email: 'alex@example.com',
-    memberSince: DateTime(2026, 1, 15),
-  );
+  Box get _box => Hive.box('users');
 
+  @override
+  ProfileState build() {
+    final userId = ref.watch(currentUserProvider);
+    if (userId == null) return const ProfileState(name: '', email: '');
+    final raw = _box.get(userId);
+    if (raw == null) return const ProfileState(name: '', email: '');
+    final map = Map<String, dynamic>.from(raw as Map);
+    return ProfileState(
+      name: map['name'] as String? ?? '',
+      email: map['email'] as String? ?? '',
+      avatarPath: map['avatarPath'] as String?,
+    );
+  }
+
+  Map<String, dynamic> _currentRecord(String userId) {
+    final raw = _box.get(userId);
+    return raw != null
+        ? Map<String, dynamic>.from(raw as Map)
+        : <String, dynamic>{'userId': userId};
+  }
+
+  /// Persists display name and email so they survive app restarts — read
+  /// back in [build] on the next launch, same pattern as [setAvatarPath].
   void updateProfile({required String name, required String email}) {
+    final userId = ref.read(currentUserProvider);
+    if (userId == null) return;
+    final record = _currentRecord(userId)
+      ..['name'] = name
+      ..['email'] = email;
+    _box.put(userId, record);
     state = state.copyWith(name: name, email: email);
   }
 
-  void setPreferredLanguage(SignLanguage language) {
-    state = state.copyWith(preferredLanguage: language);
-  }
-
-  void reset() {
-    state = ProfileState(
-      name: 'Alex Johnson',
-      email: 'alex@example.com',
-      memberSince: DateTime(2026, 1, 15),
-    );
+  /// Persists the picked avatar's local file path so it survives app
+  /// restarts — read back in [build] on the next launch.
+  void setAvatarPath(String path) {
+    final userId = ref.read(currentUserProvider);
+    if (userId == null) return;
+    final record = _currentRecord(userId)..['avatarPath'] = path;
+    _box.put(userId, record);
+    state = state.copyWith(avatarPath: path);
   }
 }
 

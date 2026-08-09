@@ -25,6 +25,13 @@ class _LoadingAiScreenState extends State<LoadingAiScreen>
   void initState() {
     super.initState();
 
+    // This screen's checklist shows "Checking permissions" as its first
+    // step, but that's purely cosmetic (a fixed-time animation). Camera
+    // permission is never requested here — this screen is only ever
+    // reached after the Camera Permission screen has already confirmed it
+    // granted (see camera_permission_screen.dart), so there's nothing left
+    // to check; requesting it again here was the source of a double OS
+    // permission dialog.
     _spinController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 2),

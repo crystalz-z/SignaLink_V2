@@ -33,12 +33,23 @@ class ConfidenceBar extends StatelessWidget {
       children: [
         if (showLabel) ...[
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Confidence', style: theme.textTheme.bodyMedium),
-              Text(
-                '$percent%',
-                style: theme.textTheme.titleMedium?.copyWith(color: color),
+              Expanded(
+                child: Text(
+                  'Confidence',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 42),
+                child: Text(
+                  '$percent%',
+                  textAlign: TextAlign.end,
+                  style: theme.textTheme.titleMedium?.copyWith(color: color),
+                ),
               ),
             ],
           ),

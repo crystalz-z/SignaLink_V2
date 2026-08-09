@@ -1,20 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../core/routes/app_routes.dart';
 import '../../core/theme/app_colors.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/history_provider.dart';
 import '../../providers/profile_provider.dart';
+import '../../widgets/profile_avatar.dart';
 
-const _monthNames = [
-  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-];
-
-// One-off fixed color for this screen's Member-since pill — a small,
-// deliberately branded accent chip (dark bg + teal text) that stays
-// constant in both themes, the same way the ASL pill below does.
-const _memberPillBg = Color(0xFF152B3C);
-
+/// Accessible only from the Settings profile card. Edits the signed-in
+/// user's name/email/avatarPath (see profile_provider.dart), all stored in
+/// their 'users' Hive record.
 class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
 
@@ -55,6 +51,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     ).showSnackBar(const SnackBar(content: Text('Profile updated')));
   }
 
+  Future<void> _pickAvatar() async {
+    final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (picked == null || !mounted) return;
+    ref.read(profileProvider.notifier).setAvatarPath(picked.path);
+  }
+
   Future<void> _signOut() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -74,19 +76,22 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    ref.read(profileProvider.notifier).reset();
+    await signOut(ref);
+    if (!mounted) return;
     Navigator.of(
       context,
-    ).pushNamedAndRemoveUntil(AppRoutes.splash, (route) => false);
+    ).pushNamedAndRemoveUntil(AppRoutes.auth, (route) => false);
   }
 
   InputDecoration _fieldDecoration(
     String label, {
+    required String hint,
     required Color textColor,
     required Color dividerColor,
   }) {
     return InputDecoration(
       labelText: label,
+      hintText: hint,
       floatingLabelBehavior: FloatingLabelBehavior.always,
       labelStyle: TextStyle(
         color: textColor,
@@ -106,8 +111,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   Widget build(BuildContext context) {
     final profile = ref.watch(profileProvider);
     final todayCount = ref.watch(todayCountProvider);
-    final memberSince =
-        '${_monthNames[profile.memberSince.month - 1]} ${profile.memberSince.year}';
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final background = isDark ? AppColors.darkBackground : AppColors.lightBackground;
@@ -165,85 +168,34 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   ),
                   child: Column(
                     children: [
-                      Stack(
-                        children: [
-                          Container(
-                            width: 96,
-                            height: 96,
-                            alignment: Alignment.center,
-                            decoration: const BoxDecoration(
-                              shape: BoxShape.circle,
-                              gradient: AppColors.avatarGradient,
-                            ),
-                            child: Text(
-                              profile.initials,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 28,
-                                fontWeight: FontWeight.w700,
-                              ),
+                      ProfileAvatar(
+                        size: 96,
+                        onTap: _pickAvatar,
+                        badge: Container(
+                          width: 28,
+                          height: 28,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: AppColors.darkPrimary,
+                            shape: BoxShape.circle,
+                            border: Border.fromBorderSide(
+                              BorderSide(color: card, width: 2),
                             ),
                           ),
-                          Positioned(
-                            right: 0,
-                            bottom: 0,
-                            child: GestureDetector(
-                              onTap: () {
-                                // TODO: wire up to image_picker once photo
-                                // upload is in scope.
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Photo upload coming soon'),
-                                  ),
-                                );
-                              },
-                              child: Container(
-                                width: 28,
-                                height: 28,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: AppColors.darkPrimary,
-                                  shape: BoxShape.circle,
-                                  border: Border.fromBorderSide(
-                                    BorderSide(color: card, width: 2),
-                                  ),
-                                ),
-                                child: const Icon(
-                                  Icons.camera_alt_rounded,
-                                  color: Colors.white,
-                                  size: 14,
-                                ),
-                              ),
-                            ),
+                          child: const Icon(
+                            Icons.camera_alt_rounded,
+                            color: Colors.white,
+                            size: 14,
                           ),
-                        ],
+                        ),
                       ),
                       const SizedBox(height: 16),
                       Text(
-                        profile.name,
+                        profile.name.isEmpty ? 'Name' : profile.name,
                         style: TextStyle(
                           color: textPrimary,
                           fontSize: 20,
                           fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: _memberPillBg,
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          'Member since $memberSince',
-                          style: const TextStyle(
-                            color: AppColors.darkPrimary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
                         ),
                       ),
                     ],
@@ -289,7 +241,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   controller: _nameController,
                   style: TextStyle(color: textPrimary, fontSize: 16),
                   decoration: _fieldDecoration(
-                    'Full Name',
+                    'Name',
+                    hint: 'Name',
                     textColor: textPrimary,
                     dividerColor: dividerColor,
                   ),
@@ -304,61 +257,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   style: TextStyle(color: textPrimary, fontSize: 16),
                   decoration: _fieldDecoration(
                     'Email',
+                    hint: 'example@gmail.com',
                     textColor: textPrimary,
                     dividerColor: dividerColor,
                   ),
-                  validator: (value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return 'Email cannot be empty';
-                    }
-                    if (!value.contains('@')) return 'Enter a valid email';
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 20),
-
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    'PREFERRED SIGN LANGUAGE',
-                    style: TextStyle(
-                      color: textMuted,
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 1.2,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Center(
-                  child: Container(
-                    width: 120,
-                    height: 40,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: AppColors.darkPrimary,
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.check_rounded,
-                          color: Colors.black,
-                          size: 16,
-                        ),
-                        SizedBox(width: 6),
-                        Text(
-                          'ASL',
-                          style: TextStyle(
-                            color: Colors.black,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                  validator: (value) => (value == null || value.trim().isEmpty)
+                      ? 'Email cannot be empty'
+                      : null,
                 ),
                 const SizedBox(height: 32),
 

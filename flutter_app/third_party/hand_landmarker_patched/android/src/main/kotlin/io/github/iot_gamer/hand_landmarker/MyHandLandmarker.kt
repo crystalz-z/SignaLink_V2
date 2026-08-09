@@ -113,11 +113,14 @@ class MyHandLandmarker(private val context: Context) {
             return "[]"
         }
 
-        // Build a JSON string of the landmarks
+        // Build a JSON string of the landmarks. Each hand is an object
+        // (not a bare landmark array) so handedness can travel alongside
+        // the points — see hand_landmarker.dart's Hand/Landmark models on
+        // the Dart side, which parse this same shape.
         val handsJson = StringBuilder()
         handsJson.append("[")
         result.landmarks().forEachIndexed { handIndex, handLandmarks ->
-            handsJson.append("[")
+            handsJson.append("{\"landmarks\":[")
             handLandmarks.forEachIndexed { landmarkIndex, landmark ->
                 handsJson.append("{")
                 handsJson.append("\"x\":${landmark.x()},")
@@ -128,7 +131,17 @@ class MyHandLandmarker(private val context: Context) {
                     handsJson.append(",")
                 }
             }
-            handsJson.append("]")
+            handsJson.append("],")
+            // MediaPipe's handedness classification assumes a mirrored
+            // (selfie-style) input image by convention; this app feeds it
+            // the raw, un-mirrored, upright bitmap, so this label may read
+            // backwards relative to true anatomical handedness — the Dart
+            // side treats it as an opaque "canonical vs not" signal rather
+            // than trusting the Left/Right names literally. See
+            // mediapipe_service.dart.
+            val handedness = result.handednesses().getOrNull(handIndex)?.firstOrNull()
+            handsJson.append("\"handedness\":\"${handedness?.categoryName() ?: "Unknown"}\"")
+            handsJson.append("}")
             if (handIndex < result.landmarks().size - 1) {
                 handsJson.append(",")
             }

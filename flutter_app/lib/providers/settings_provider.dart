@@ -5,24 +5,37 @@ import '../models/settings_models.dart';
 class SettingsState {
   final CameraQuality cameraQuality;
   final Sensitivity sensitivity;
+  final bool mirrorCamera;
+  final bool showLandmarkOverlay;
+  final bool hapticFeedback;
 
   const SettingsState({
     this.cameraQuality = CameraQuality.sd,
     this.sensitivity = Sensitivity.medium,
+    this.mirrorCamera = false,
+    this.showLandmarkOverlay = true,
+    this.hapticFeedback = true,
   });
 
   SettingsState copyWith({
     CameraQuality? cameraQuality,
     Sensitivity? sensitivity,
+    bool? mirrorCamera,
+    bool? showLandmarkOverlay,
+    bool? hapticFeedback,
   }) {
     return SettingsState(
       cameraQuality: cameraQuality ?? this.cameraQuality,
       sensitivity: sensitivity ?? this.sensitivity,
+      mirrorCamera: mirrorCamera ?? this.mirrorCamera,
+      showLandmarkOverlay: showLandmarkOverlay ?? this.showLandmarkOverlay,
+      hapticFeedback: hapticFeedback ?? this.hapticFeedback,
     );
   }
 }
 
-/// Holds camera quality and recognition sensitivity, surfaced on the
+/// Holds camera quality, recognition sensitivity, and the Recognition
+/// screen's mirror/landmark-overlay/haptic toggles, surfaced on the
 /// Settings screen. Persisted to the 'settings' Hive box (opened in
 /// main.dart) so choices survive app restarts.
 class SettingsNotifier extends Notifier<SettingsState> {
@@ -39,6 +52,9 @@ class SettingsNotifier extends Notifier<SettingsState> {
       sensitivity: sensitivityName != null
           ? Sensitivity.values.byName(sensitivityName)
           : Sensitivity.medium,
+      mirrorCamera: _box.get('mirrorCamera') as bool? ?? false,
+      showLandmarkOverlay: _box.get('showLandmarkOverlay') as bool? ?? true,
+      hapticFeedback: _box.get('hapticFeedback') as bool? ?? true,
     );
   }
 
@@ -50,6 +66,21 @@ class SettingsNotifier extends Notifier<SettingsState> {
   void setSensitivity(Sensitivity sensitivity) {
     _box.put('sensitivity', sensitivity.name);
     state = state.copyWith(sensitivity: sensitivity);
+  }
+
+  void setMirrorCamera(bool value) {
+    _box.put('mirrorCamera', value);
+    state = state.copyWith(mirrorCamera: value);
+  }
+
+  void setShowLandmarkOverlay(bool value) {
+    _box.put('showLandmarkOverlay', value);
+    state = state.copyWith(showLandmarkOverlay: value);
+  }
+
+  void setHapticFeedback(bool value) {
+    _box.put('hapticFeedback', value);
+    state = state.copyWith(hapticFeedback: value);
   }
 }
 

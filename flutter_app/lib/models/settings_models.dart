@@ -32,14 +32,3 @@ enum Sensitivity {
     Sensitivity.high => 0.95,
   };
 }
-
-/// Preferred sign language, set from the Profile screen.
-enum SignLanguage {
-  asl,
-  bsl;
-
-  String get label => switch (this) {
-    SignLanguage.asl => 'ASL',
-    SignLanguage.bsl => 'BSL',
-  };
-}

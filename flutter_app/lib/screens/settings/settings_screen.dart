@@ -1,17 +1,79 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/routes/app_routes.dart';
 import '../../core/theme/app_colors.dart';
 import '../../models/settings_models.dart';
+import '../../providers/auth_provider.dart';
+import '../../providers/history_provider.dart';
 import '../../providers/profile_provider.dart';
 import '../../providers/settings_provider.dart';
 import '../../providers/theme_provider.dart';
 import '../../widgets/app_bottom_nav.dart';
-import '../../widgets/pill_segmented_control.dart';
 import '../../widgets/settings_nav_row.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
+
+  Future<void> _confirmClearHistory(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Clear All History'),
+        content: const Text(
+          'This permanently deletes every saved recognition. This cannot '
+          'be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: TextButton.styleFrom(foregroundColor: Colors.red.shade400),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    ref.read(historyProvider.notifier).clear();
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('History cleared')));
+  }
+
+  Future<void> _signOut(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Sign Out'),
+        content: const Text('Are you sure you want to sign out?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Sign Out'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    await signOut(ref);
+    if (!context.mounted) return;
+    Navigator.of(
+      context,
+    ).pushNamedAndRemoveUntil(AppRoutes.auth, (route) => false);
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -74,7 +136,7 @@ class SettingsScreen extends ConsumerWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            profile.name,
+                            profile.name.isEmpty ? 'Your Name' : profile.name,
                             style: TextStyle(
                               color: textPrimary,
                               fontSize: 15,
@@ -83,7 +145,9 @@ class SettingsScreen extends ConsumerWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'View & edit profile',
+                            profile.email.isEmpty
+                                ? 'No email set'
+                                : profile.email,
                             style: TextStyle(color: textMuted, fontSize: 13),
                           ),
                         ],
@@ -101,39 +165,17 @@ class SettingsScreen extends ConsumerWidget {
           const SizedBox(height: 12),
           _SettingsCard(
             color: card,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Dark Mode',
-                        style: TextStyle(
-                          color: textPrimary,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Switch to dark theme',
-                        style: TextStyle(color: textMuted, fontSize: 13),
-                      ),
-                    ],
-                  ),
-                ),
-                Switch(
-                  value: themeMode == ThemeMode.dark,
-                  activeTrackColor: AppColors.darkPrimary,
-                  onChanged: (value) {
-                    ref
-                        .read(themeModeProvider.notifier)
-                        .setThemeMode(value ? ThemeMode.dark : ThemeMode.light);
-                  },
-                ),
-              ],
+            child: _ToggleRow(
+              title: 'Dark Mode',
+              subtitle: 'Switch to dark theme',
+              value: themeMode == ThemeMode.dark,
+              textPrimary: textPrimary,
+              textMuted: textMuted,
+              onChanged: (value) {
+                ref
+                    .read(themeModeProvider.notifier)
+                    .setThemeMode(value ? ThemeMode.dark : ThemeMode.light);
+              },
             ),
           ),
           const SizedBox(height: 24),
@@ -154,11 +196,18 @@ class SettingsScreen extends ConsumerWidget {
                   ),
                 ),
                 const SizedBox(height: 10),
-                PillSegmentedControl<CameraQuality>(
-                  values: CameraQuality.values,
-                  selected: settings.cameraQuality,
-                  labelBuilder: (q) => q.label,
-                  onChanged: settingsNotifier.setCameraQuality,
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<CameraQuality>(
+                    showSelectedIcon: false,
+                    segments: [
+                      for (final q in CameraQuality.values)
+                        ButtonSegment(value: q, label: Text(q.label)),
+                    ],
+                    selected: {settings.cameraQuality},
+                    onSelectionChanged: (selection) =>
+                        settingsNotifier.setCameraQuality(selection.first),
+                  ),
                 ),
                 Divider(height: 32, color: dividerColor),
                 Text(
@@ -170,12 +219,42 @@ class SettingsScreen extends ConsumerWidget {
                   ),
                 ),
                 const SizedBox(height: 10),
-                PillSegmentedControl<Sensitivity>(
-                  values: Sensitivity.values,
-                  selected: settings.sensitivity,
-                  labelBuilder: (s) => s.label,
-                  onChanged: settingsNotifier.setSensitivity,
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<Sensitivity>(
+                    showSelectedIcon: false,
+                    segments: [
+                      for (final s in Sensitivity.values)
+                        ButtonSegment(value: s, label: Text(s.label)),
+                    ],
+                    selected: {settings.sensitivity},
+                    onSelectionChanged: (selection) =>
+                        settingsNotifier.setSensitivity(selection.first),
+                  ),
                 ),
+                Divider(height: 32, color: dividerColor),
+                _ToggleRow(
+                  title: 'Mirror Camera',
+                  subtitle: 'Flip the preview horizontally',
+                  value: settings.mirrorCamera,
+                  textPrimary: textPrimary,
+                  textMuted: textMuted,
+                  onChanged: settingsNotifier.setMirrorCamera,
+                ),
+                // Windows never populates a landmark overlay to show (see
+                // windows_landmark_service.dart) — the toggle would be a
+                // dead control there, so it's Android-only.
+                if (!Platform.isWindows) ...[
+                  Divider(height: 32, color: dividerColor),
+                  _ToggleRow(
+                    title: 'Landmark Overlay',
+                    subtitle: 'Show detected hand points on the preview',
+                    value: settings.showLandmarkOverlay,
+                    textPrimary: textPrimary,
+                    textMuted: textMuted,
+                    onChanged: settingsNotifier.setShowLandmarkOverlay,
+                  ),
+                ],
                 Divider(height: 32, color: dividerColor),
                 Row(
                   children: [
@@ -209,6 +288,38 @@ class SettingsScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 24),
 
+          _SectionLabel('GENERAL', color: textMuted),
+          const SizedBox(height: 12),
+          _SettingsCard(
+            color: card,
+            child: Column(
+              children: [
+                _ToggleRow(
+                  title: 'Haptic Feedback',
+                  subtitle: 'Vibrate when a sign locks in',
+                  value: settings.hapticFeedback,
+                  textPrimary: textPrimary,
+                  textMuted: textMuted,
+                  onChanged: settingsNotifier.setHapticFeedback,
+                ),
+                Divider(height: 32, color: dividerColor),
+                SizedBox(
+                  width: double.infinity,
+                  child: TextButton.icon(
+                    onPressed: () => _confirmClearHistory(context, ref),
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.red.shade400,
+                      alignment: Alignment.centerLeft,
+                    ),
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    label: const Text('Clear All History'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+
           _SectionLabel('SUPPORT', color: textMuted),
           const SizedBox(height: 12),
           SettingsNavRow(
@@ -223,9 +334,74 @@ class SettingsScreen extends ConsumerWidget {
             subtitle: 'A quick walkthrough of how SignaLink works',
             onTap: () => Navigator.of(context).pushNamed(AppRoutes.userGuide),
           ),
+          const SizedBox(height: 24),
+
+          SizedBox(
+            width: double.infinity,
+            child: TextButton.icon(
+              onPressed: () => _signOut(context, ref),
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.red.shade400,
+              ),
+              icon: const Icon(Icons.logout_rounded),
+              label: const Text('Sign Out'),
+            ),
+          ),
         ],
       ),
       bottomNavigationBar: const AppBottomNav(currentIndex: 4),
+    );
+  }
+}
+
+/// A titled row with a trailing Switch — the exact Dark Mode row pattern,
+/// pulled out since Mirror Camera, Landmark Overlay, and Haptic Feedback
+/// all repeat it verbatim.
+class _ToggleRow extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final bool value;
+  final Color textPrimary;
+  final Color textMuted;
+  final ValueChanged<bool> onChanged;
+
+  const _ToggleRow({
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.textPrimary,
+    required this.textMuted,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  color: textPrimary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(subtitle, style: TextStyle(color: textMuted, fontSize: 13)),
+            ],
+          ),
+        ),
+        Switch(
+          value: value,
+          activeTrackColor: AppColors.darkPrimary,
+          onChanged: onChanged,
+        ),
+      ],
     );
   }
 }

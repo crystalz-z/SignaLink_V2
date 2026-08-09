@@ -3,14 +3,13 @@ import '../../core/theme/app_colors.dart';
 import '../../widgets/spec_row.dart';
 
 const _specs = [
-  ('Model', 'MobileNetV2 (Transfer Learning)'),
-  ('Format', 'TensorFlow Lite (.tflite)'),
-  ('Input Size', '224 × 224 × 3'),
-  ('Color Space', 'RGB'),
-  ('Output Classes', '26 (A–Z)'),
-  ('Model Size', '~9.2 MB'),
-  ('Avg Inference', '~45 ms (on-device CPU)'),
-  ('Platform', 'Android / iOS / Windows (offline)'),
+  ('Model', 'MediaPipe Hand Landmark + Dense NN'),
+  ('Classes', '28 (A-Z, del, space)'),
+  ('Input', '63 landmarks (21 points × x/y/z)'),
+  ('Platform', 'Android (ARM64)'),
+  ('Dataset', 'ASL-HG (36,000 images, 10 signers)'),
+  ('Val Accuracy', '100% (landmark model)'),
+  ('Real-world', 'Tested on Samsung A04s + Tab A7 Lite'),
 ];
 
 class ModelInfoScreen extends StatelessWidget {
@@ -56,7 +55,7 @@ class ModelInfoScreen extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'MobileNetV2',
+                            'MediaPipe Hand Landmark',
                             style: TextStyle(
                               color: Colors.white,
                               fontSize: 22,
@@ -65,7 +64,7 @@ class ModelInfoScreen extends StatelessWidget {
                           ),
                           SizedBox(height: 4),
                           Text(
-                            'Lightweight CNN, optimized for on-device inference',
+                            'Landmark-based classification, on-device inference',
                             style: TextStyle(color: Colors.white70, fontSize: 13),
                           ),
                         ],

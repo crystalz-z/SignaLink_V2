@@ -29,8 +29,13 @@ class MediaPipeService {
 
   HandLandmarkerPlugin? _plugin;
   List<Landmark>? _lastLandmarks;
+  String _lastHandedness = 'Unknown';
 
   bool get isReady => _plugin != null;
+
+  /// Raw MediaPipe handedness label from the most recent detection — debug
+  /// use only (see recognition_screen.dart's on-screen debug readout).
+  String get lastHandedness => _lastHandedness;
 
   /// Raw per-landmark points (x/y normalized [0,1] against the upright
   /// image MediaPipe actually processed, z relative depth, no wrist
@@ -65,6 +70,14 @@ class MediaPipeService {
   /// Declared `async` for interface parity with the CNN pipeline's
   /// Future-returning calls (see recognition_router.dart), even though
   /// [HandLandmarkerPlugin.detect] itself resolves synchronously.
+  ///
+  /// Deliberately does *not* mirror or otherwise flip coordinates relative
+  /// to display state or detected handedness — landmarks are normalized
+  /// (see [_normalize]) and classified exactly as MediaPipe reports them.
+  /// An earlier session added a display-mirror flip plus a
+  /// handedness-based canonicalization flip to fix a reported A/O, N/M,
+  /// P/H, U/R mismatch, but that combination made "del" consistently
+  /// misclassify as "N" at 95-100% confidence — removed for that reason.
   Future<List<double>?> extractLandmarks(
     CameraImage image,
     int sensorOrientation,
@@ -74,14 +87,17 @@ class MediaPipeService {
     final hands = plugin.detect(image, sensorOrientation);
     if (hands.isEmpty) {
       _lastLandmarks = null;
+      _lastHandedness = 'Unknown';
       return null;
     }
     _lastLandmarks = hands.first.landmarks;
+    _lastHandedness = hands.first.handedness;
     return _normalize(hands.first.landmarks);
   }
 
   /// Flattens 21 (x, y, z) landmarks into a 63-float vector, subtracting the
-  /// wrist landmark's (index 0) x/y/z from every point.
+  /// wrist landmark's (index 0) x/y/z from every point — the raw landmark
+  /// coordinates as MediaPipe extracted them, no flip applied.
   List<double> _normalize(List<Landmark> landmarks) {
     final wrist = landmarks[0];
     final out = List<double>.filled(landmarkCount * 3, 0.0);

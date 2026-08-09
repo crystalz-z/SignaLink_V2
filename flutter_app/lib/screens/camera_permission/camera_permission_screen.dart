@@ -1,6 +1,7 @@
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import '../../core/routes/app_routes.dart';
+import '../../services/camera_permission.dart';
 import '../camera_error/camera_error_screen.dart';
 
 class CameraPermissionScreen extends StatefulWidget {
@@ -17,9 +18,19 @@ class _CameraPermissionScreenState extends State<CameraPermissionScreen> {
   Future<void> _requestPermission() async {
     setState(() => _checking = true);
     try {
-      // Probes for a real camera on this device/platform. A genuinely
-      // missing or inaccessible camera shows the Camera Error dialog
-      // instead of pushing the user into a broken Recognition screen.
+      // The one and only place the OS permission dialog is ever triggered
+      // — Loading AI and Recognition both assume permission is already
+      // settled by the time they run and never prompt themselves.
+      final granted = await ensureCameraPermission();
+      if (!granted) {
+        if (!mounted) return;
+        await CameraErrorDialog.show(context);
+        return;
+      }
+      // Also probes for a real camera on this device/platform, now that
+      // permission is confirmed. A genuinely missing or inaccessible
+      // camera shows the Camera Error dialog instead of pushing the user
+      // into a broken Recognition screen.
       final cameras = await availableCameras();
       if (cameras.isEmpty) {
         throw CameraException('noCameraFound', 'No camera was detected.');

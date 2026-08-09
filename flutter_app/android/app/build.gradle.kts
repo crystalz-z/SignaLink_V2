@@ -7,8 +7,23 @@ plugins {
 
 android {
     namespace = "com.example.flutter_app"
-    compileSdk = flutter.compileSdkVersion
-    ndkVersion = "27.0.12077973"
+    // Pinned to 36 rather than flutter.compileSdkVersion, to avoid silent
+    // drift if a future Flutter SDK changes its bundled default.
+    //
+    // NOT 34: actually building against 34 fails — camera_android_camerax,
+    // flutter_plugin_android_lifecycle, hand_landmarker, image_picker_android,
+    // jni, path_provider_android, and shared_preferences_android all compile
+    // against SDK 36, and Gradle refuses to build an app SDK below its
+    // dependencies' (confirmed via a real `flutter run` build failure, not
+    // assumed). 36 is the version Gradle's own error message recommends.
+    // NOT 37: permission_handler 13.0.0 requires SDK 37, which isn't
+    // published in the SDK Manager yet — see permission_handler's pubspec.yaml
+    // comment. permission_handler stays pinned to ^11.3.1 for that reason;
+    // don't bump compileSdk past 36 without re-checking that.
+    compileSdk = 36
+    // jni (a hand_landmarker dependency) requires NDK 28.2.13676358 —
+    // was pinned to 27.0.12077973, which Flutter warned was a mismatch.
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11

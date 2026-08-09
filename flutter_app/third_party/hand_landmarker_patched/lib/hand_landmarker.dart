@@ -11,7 +11,16 @@ class Hand {
   /// A list of 21 landmarks for the detected hand.
   final List<Landmark> landmarks;
 
-  Hand(this.landmarks);
+  /// MediaPipe's raw handedness label ("Left"/"Right"), or "Unknown" if
+  /// unavailable. See MyHandLandmarker.kt's doc comment: MediaPipe assumes
+  /// a mirrored/selfie-style input by convention, but this plugin feeds it
+  /// raw, un-mirrored frames, so this label isn't guaranteed to match true
+  /// anatomical handedness — treat it as an opaque, consistent-per-session
+  /// signal for normalizing which hand orientation was seen, not as a
+  /// literal Left/Right fact.
+  final String handedness;
+
+  Hand(this.landmarks, {this.handedness = 'Unknown'});
 }
 
 /// A single landmark point with its 3D coordinates.
@@ -90,14 +99,23 @@ class HandLandmarkerPlugin {
       return [];
     }
 
-    // Parse the JSON result and map it to our clean data models.
+    // Parse the JSON result and map it to our clean data models. Each hand
+    // is an object — {"landmarks": [...], "handedness": "Left"|"Right"} —
+    // see MyHandLandmarker.kt's doc comment on why handedness travels
+    // alongside the points now instead of a bare landmark array per hand.
     final parsedResult = jsonDecode(resultString) as List<dynamic>;
     final hands = parsedResult.map((handData) {
-      final landmarks = (handData as List<dynamic>).map((landmarkData) {
+      final handMap = handData as Map<String, dynamic>;
+      final landmarks = (handMap['landmarks'] as List<dynamic>).map((
+        landmarkData,
+      ) {
         final data = landmarkData as Map<String, dynamic>;
         return Landmark(data['x']!, data['y']!, data['z']!);
       }).toList();
-      return Hand(landmarks);
+      return Hand(
+        landmarks,
+        handedness: handMap['handedness'] as String? ?? 'Unknown',
+      );
     }).toList();
 
     return hands;

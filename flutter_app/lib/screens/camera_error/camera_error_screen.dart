@@ -16,12 +16,17 @@ const _outlineBorderColor = Color(0xFFE2E8F0);
 /// (e.g. the Camera Permission screen) stays underneath and is still there,
 /// with its own "Not Now" escape hatch, once this is dismissed.
 class CameraErrorDialog extends StatefulWidget {
-  const CameraErrorDialog({super.key});
+  const CameraErrorDialog({super.key, this.onRetry});
 
-  static Future<void> show(BuildContext context) {
+  final Future<void> Function()? onRetry;
+
+  static Future<void> show(
+    BuildContext context, {
+    Future<void> Function()? onRetry,
+  }) {
     return showDialog<void>(
       context: context,
-      builder: (_) => const CameraErrorDialog(),
+      builder: (_) => CameraErrorDialog(onRetry: onRetry),
     );
   }
 
@@ -35,6 +40,11 @@ class _CameraErrorDialogState extends State<CameraErrorDialog> {
   Future<void> _tryAgain() async {
     setState(() => _retrying = true);
     try {
+      if (widget.onRetry != null) {
+        await widget.onRetry!();
+        return;
+      }
+
       final cameras = await availableCameras();
       if (cameras.isEmpty) {
         throw CameraException('noCameraFound', 'No camera was detected.');

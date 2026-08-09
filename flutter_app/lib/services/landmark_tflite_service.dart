@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:tflite_flutter/tflite_flutter.dart';
 
@@ -80,10 +81,49 @@ class LandmarkTFLiteService {
       }
     }
     final letter = bestIndex < labels.length ? labels[bestIndex] : '?';
+
+    // Per-class accuracy can't be verified without seeing what the model
+    // was actually choosing *between* — a bare top-1 confidence doesn't
+    // say whether e.g. "del" at 60% means "clearly del but the model is
+    // unsure" or "del and S are neck-and-neck". Logging the full top-3
+    // here (every classify() call, so it covers whichever class is
+    // currently being held up to the camera) is the cheapest way to get
+    // that signal for real, live-tested evaluation data instead of
+    // guessing at it.
+    if (kDebugMode) {
+      _logTop3(outputView, classCount, labels);
+    }
+
     return LandmarkRecognitionResult(
       letter: letter,
       confidence: bestValue.clamp(0.0, 1.0),
     );
+  }
+
+  void _logTop3(ByteData outputView, int classCount, List<String> labels) {
+    final ranked = List<int>.generate(classCount, (i) => i)
+      ..sort(
+        (a, b) => outputView
+            .getFloat32(b * 4, Endian.little)
+            .compareTo(outputView.getFloat32(a * 4, Endian.little)),
+      );
+    final top3 = ranked.take(3).map((i) {
+      final label = i < labels.length ? labels[i] : '?';
+      final value = outputView.getFloat32(i * 4, Endian.little);
+      return '$label=${(value * 100).toStringAsFixed(1)}%';
+    }).join(' | ');
+    debugPrint('[TOP3] $top3');
+
+    // TEMP-DIAGNOSTIC: report only, no fix — the full distribution shape
+    // (one confident spike vs flat/noisy across many classes) tells us
+    // whether the input format itself is wrong even when landmarks are
+    // individually well-formed, which top-3 alone can hide.
+    final full = ranked.map((i) {
+      final label = i < labels.length ? labels[i] : '?';
+      final value = outputView.getFloat32(i * 4, Endian.little);
+      return '$label=${(value * 100).toStringAsFixed(1)}';
+    }).join(',');
+    debugPrint('[FULL28] $full');
   }
 
   void dispose() {

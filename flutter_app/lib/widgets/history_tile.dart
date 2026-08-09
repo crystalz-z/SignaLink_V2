@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import '../models/history_entry.dart';
-import 'confidence_bar.dart';
 
-/// One row in the History list — recognized letter, confidence bar, and
-/// a relative timestamp (e.g. "2m ago", "Yesterday").
+/// One row in the History list — recognized text and a relative timestamp
+/// (e.g. "2m ago", "Yesterday"). No confidence bar — that's still recorded
+/// on [HistoryEntry] (used elsewhere, e.g. saving a Current Sentence),
+/// just not shown here.
 class HistoryTile extends StatelessWidget {
   final HistoryEntry entry;
 
@@ -22,54 +23,30 @@ class HistoryTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final color = ConfidenceBar.colorFor(context, entry.confidence);
+    final isWord = entry.letter.length > 1;
 
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: BoxDecoration(
         color: theme.cardTheme.color,
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         children: [
-          Container(
-            width: 48,
-            height: 48,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Padding(
-                padding: const EdgeInsets.all(4),
-                child: Text(
-                  entry.letter,
-                  maxLines: 1,
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    color: color,
-                  ),
-                ),
-              ),
-            ),
+          Icon(
+            isWord ? Icons.short_text_rounded : Icons.text_fields_rounded,
+            color: theme.colorScheme.primary,
+            size: 20,
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: 14),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                ConfidenceBar(
-                  confidence: entry.confidence,
-                  height: 6,
-                  showLabel: false,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '${(entry.confidence * 100).round()}% confidence',
-                  style: theme.textTheme.bodyMedium,
-                ),
-              ],
+            child: Text(
+              entry.letter,
+              softWrap: true,
+              style: theme.textTheme.bodyLarge?.copyWith(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
           const SizedBox(width: 12),

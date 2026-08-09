@@ -25,6 +25,13 @@ class CapturedFramesNotifier extends Notifier<List<CapturedFrame>> {
     ];
   }
 
+  /// Removes a single captured frame immediately — identity-based (no
+  /// equality override on [CapturedFrame]), matching how it's referenced
+  /// from the strip's delete icon (the exact instance being displayed).
+  void remove(CapturedFrame frame) {
+    state = state.where((f) => !identical(f, frame)).toList();
+  }
+
   void clear() {
     state = [];
   }

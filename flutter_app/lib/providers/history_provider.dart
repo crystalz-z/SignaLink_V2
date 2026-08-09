@@ -1,36 +1,59 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import '../models/history_entry.dart';
+import 'auth_provider.dart';
 
-/// Logged recognition results, newest first. Populated whenever the user
-/// taps "Save to History" (on the Recognition Success screen, for a single
-/// letter, or on the Recognition screen's Current Word card, for a whole
-/// spelled word). Persisted to the 'history' Hive box (opened in
-/// main.dart), so it survives app restarts.
+/// Prefix separating one user's entries from another's within the shared
+/// 'history' Hive box — e.g. key `<userId>:<timestamp>`. Hive preserves key
+/// insertion order on iteration, so filtering by this prefix still yields
+/// entries in chronological order.
+String _keyPrefix(String userId) => '$userId:';
+
+/// Logged recognition results, newest first, scoped to whichever user is
+/// currently signed in (see auth_provider.dart) — populated whenever the
+/// user taps "Save to History" on the Recognition screen's Current
+/// Sentence card. Persisted to the 'history' Hive box (opened in
+/// main.dart), so it survives app restarts and carries over across sign
+/// out/back in for the same account.
 class HistoryNotifier extends Notifier<List<HistoryEntry>> {
   Box get _box => Hive.box('history');
 
   @override
   List<HistoryEntry> build() {
-    return _box.values
-        .map((raw) => HistoryEntry.fromMap(Map<String, dynamic>.from(raw as Map)))
+    final userId = ref.watch(currentUserProvider);
+    if (userId == null) return [];
+    final prefix = _keyPrefix(userId);
+    return _box.keys
+        .where((k) => k.toString().startsWith(prefix))
+        .map(
+          (k) => HistoryEntry.fromMap(
+            Map<String, dynamic>.from(_box.get(k) as Map),
+          ),
+        )
         .toList()
         .reversed
         .toList();
   }
 
   void add(String letter, double confidence) {
+    final userId = ref.read(currentUserProvider);
+    if (userId == null) return;
     final entry = HistoryEntry(
       letter: letter,
       confidence: confidence,
       timestamp: DateTime.now(),
     );
-    _box.add(entry.toMap());
+    final key = '${_keyPrefix(userId)}${entry.timestamp.microsecondsSinceEpoch}';
+    _box.put(key, entry.toMap());
     state = [entry, ...state];
   }
 
   void clear() {
-    _box.clear();
+    final userId = ref.read(currentUserProvider);
+    if (userId == null) return;
+    final prefix = _keyPrefix(userId);
+    final keys = _box.keys.where((k) => k.toString().startsWith(prefix));
+    _box.deleteAll(keys);
     state = [];
   }
 }

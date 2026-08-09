@@ -71,6 +71,27 @@ dependencies:
   # the original hasn't published a stable release in ~5 years; hive_ce is
   # the actively maintained, API-compatible community continuation.
   hive_ce_flutter: ^2.3.4
+  # Explicit camera-permission status check/request, gating
+  # CameraController.initialize() — see services/camera_permission.dart.
+  # The camera plugin's own initialize() has its own internal Android
+  # permission-request logic that fires independently of this; the point
+  # of this package is to check status *before* ever calling initialize(),
+  # so that internal logic only ever runs once permission is already
+  # resolved instead of prompting on every camera candidate tried.
+  # Pinned below latest (13.0.0, published days before this and requiring
+  # Android SDK 37 — which isn't even in the public SDK Manager repository
+  # yet, a dead end confirmed by trying to install it directly) — 12.0.3
+  # predates that bump by ~2 months and builds against the SDK levels
+  # actually available.
+  permission_handler: ^11.3.1
+  # Profile avatar upload (Home/Profile screens) — gallery-only picking.
+  image_picker: ^1.1.2
+  # Persists the picked avatar's local file path across app restarts.
+  shared_preferences: ^2.3.3
+  # SHA-256 password hashing for local auth (auth_provider.dart).
+  crypto: ^3.0.6
+  # UUID v4 for user IDs, minted at signup (auth_provider.dart).
+  uuid: ^4.5.1
 
 dev_dependencies:
   flutter_test:
@@ -82,6 +103,9 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  # Generates Android launcher icons from assets/images/signalink.png —
+  # run via `dart run flutter_launcher_icons`.
+  flutter_launcher_icons: ^0.14.4
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -128,3 +152,17 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+# Android launcher icon config for flutter_launcher_icons (dev_dependencies
+# above). adaptive_icon_foreground is set to the same source image since
+# only one asset was provided — that image has its own baked-in teal
+# background rather than transparency, so the adaptive icon's background
+# layer (#07192F) will be partly obscured by it rather than showing
+# through cleanly. A dedicated transparent-background foreground image
+# would look better here if one becomes available.
+flutter_launcher_icons:
+  android: "launcher_icon"
+  ios: false
+  image_path: "assets/images/signalink.png"
+  adaptive_icon_background: "#07192F"
+  adaptive_icon_foreground: "assets/images/signalink.png"

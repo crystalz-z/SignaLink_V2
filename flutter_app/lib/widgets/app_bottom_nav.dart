@@ -1,12 +1,18 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/routes/app_routes.dart';
+import '../core/routes/scan_flow.dart';
 import '../core/theme/app_colors.dart';
 
 /// Persistent bottom nav shown on Home, Recognition, History, Settings.
 /// currentIndex should match: 0 Home, 1 Learn, 2 Scan, 3 History, 4 Settings.
 /// Learn (1) is pushed on top of the current screen (like Help/Profile)
 /// rather than tab-replacing it — Learn Signs has no bottom nav of its own,
-/// so there's no "active" state to manage once you're on it.
+/// so there's no "active" state to manage once you're on it. Scan (2) goes
+/// through [navigateToScan] rather than a direct route — it needs a
+/// session + camera-permission check first (see scan_flow.dart).
 ///
 /// Custom-built rather than a stock [BottomNavigationBar] so the center
 /// "Scan" slot can be a genuinely floating, docked circular button —
@@ -18,7 +24,6 @@ class AppBottomNav extends StatelessWidget {
 
   static const _routes = {
     0: AppRoutes.home,
-    2: AppRoutes.recognition,
     3: AppRoutes.history,
     4: AppRoutes.settings,
   };
@@ -27,9 +32,13 @@ class AppBottomNav extends StatelessWidget {
   static const double _scanSize = 64;
   static const double _scanOffset = -20;
 
-  void _onTap(BuildContext context, int index) {
+  Future<void> _onTap(BuildContext context, WidgetRef ref, int index) async {
     if (index == 1) {
       Navigator.of(context).pushNamed(AppRoutes.learnSigns);
+      return;
+    }
+    if (index == 2) {
+      await navigateToScan(context, ref);
       return;
     }
     if (index == currentIndex) return;
@@ -41,6 +50,15 @@ class AppBottomNav extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Ref access is scoped to a Consumer here (rather than making this
+    // whole widget a ConsumerWidget) — it's only ever needed inside
+    // _onTap's Scan branch, not during build itself.
+    return Consumer(
+      builder: (context, ref, _) => _buildNav(context, ref),
+    );
+  }
+
+  Widget _buildNav(BuildContext context, WidgetRef ref) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final navBg = isDark ? AppColors.navBackground : AppColors.lightNavBackground;
     final inactiveColor =
@@ -49,14 +67,14 @@ class AppBottomNav extends StatelessWidget {
         ? Colors.white.withValues(alpha: 0.08)
         : Colors.black.withValues(alpha: 0.06);
 
-    return SafeArea(
-      top: false,
-      bottom: true,
-      child: SizedBox(
-        height: _barHeight,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
+    // Windows spans the full viewport width — a centered, capped-width bar
+    // reads as a mobile layout stranded in a desktop window. Mobile keeps
+    // the cap: an uncapped Row of 5 tabs plus the floating Scan button
+    // spreads out awkwardly once the window is much wider than a phone
+    // screen.
+    final barContent = Stack(
+      clipBehavior: Clip.none,
+      children: [
             Positioned(
               left: 0,
               right: 0,
@@ -78,7 +96,7 @@ class AppBottomNav extends StatelessWidget {
                         label: 'Home',
                         active: currentIndex == 0,
                         inactiveColor: inactiveColor,
-                        onTap: () => _onTap(context, 0),
+                        onTap: () => _onTap(context, ref, 0),
                       ),
                     ),
                     Expanded(
@@ -88,7 +106,7 @@ class AppBottomNav extends StatelessWidget {
                         label: 'Learn',
                         active: currentIndex == 1,
                         inactiveColor: inactiveColor,
-                        onTap: () => _onTap(context, 1),
+                        onTap: () => _onTap(context, ref, 1),
                       ),
                     ),
                     // Reserved gap the floating Scan button sits above —
@@ -102,7 +120,7 @@ class AppBottomNav extends StatelessWidget {
                         label: 'History',
                         active: currentIndex == 3,
                         inactiveColor: inactiveColor,
-                        onTap: () => _onTap(context, 3),
+                        onTap: () => _onTap(context, ref, 3),
                       ),
                     ),
                     Expanded(
@@ -112,7 +130,7 @@ class AppBottomNav extends StatelessWidget {
                         label: 'Settings',
                         active: currentIndex == 4,
                         inactiveColor: inactiveColor,
-                        onTap: () => _onTap(context, 4),
+                        onTap: () => _onTap(context, ref, 4),
                       ),
                     ),
                   ],
@@ -123,10 +141,34 @@ class AppBottomNav extends StatelessWidget {
               top: _scanOffset,
               left: 0,
               right: 0,
-              child: Center(child: _ScanButton(onTap: () => _onTap(context, 2))),
+              child: Center(
+                child: _ScanButton(onTap: () => _onTap(context, ref, 2)),
+              ),
             ),
-          ],
-        ),
+      ],
+    );
+
+    return SafeArea(
+      top: false,
+      bottom: true,
+      // SizedBox is the outermost sizing wrapper so this widget always
+      // reports a fixed _barHeight to the Scaffold — regardless of the
+      // loose constraints Scaffold's bottomNavigationBar measurement pass
+      // hands down. On mobile, Center/ConstrainedBox nest inside it purely
+      // to cap and horizontally center the bar's contents on wide windows;
+      // putting Center outermost let it expand to fill whatever height
+      // Scaffold offered, which starved the body slot of height. Windows
+      // skips the cap entirely so the bar spans the full viewport width.
+      child: SizedBox(
+        height: _barHeight,
+        child: Platform.isWindows
+            ? barContent
+            : Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 600),
+                  child: barContent,
+                ),
+              ),
       ),
     );
   }

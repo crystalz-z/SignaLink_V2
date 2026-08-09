@@ -1,12 +1,19 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/routes/app_routes.dart';
+import '../../providers/auth_provider.dart';
 
 // Secondary text on this screen uses a light cyan tint rather than gray,
 // per design spec, so it stays legible against the teal-to-navy gradient.
 const _bodyTextColor = Color(0xFFB8F0E5);
+
+// Returning users (a saved session already exists) skip the full carousel
+// entirely — this is just a brief branding beat before landing on Home.
+const _returningUserDuration = Duration(milliseconds: 1500);
 
 class _FeaturePage {
   final IconData icon;
@@ -57,21 +64,47 @@ const _pageAccents = [
   AppColors.featureAccentOrange,
 ];
 
-class SplashScreen extends StatefulWidget {
+class SplashScreen extends ConsumerStatefulWidget {
   const SplashScreen({super.key});
 
   @override
-  State<SplashScreen> createState() => _SplashScreenState();
+  ConsumerState<SplashScreen> createState() => _SplashScreenState();
 }
 
-class _SplashScreenState extends State<SplashScreen> {
+class _SplashScreenState extends ConsumerState<SplashScreen> {
   final _controller = PageController();
   int _currentPage = 0;
+  Timer? _autoAdvanceTimer;
+
+  /// Read once, at the moment this screen first appears — not watched,
+  /// since a session change (signing in) shouldn't retroactively flip this
+  /// already-showing screen between the two modes.
+  late final bool _isReturningUser =
+      ref.read(currentUserProvider) != null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_isReturningUser) {
+      _autoAdvanceTimer = Timer(_returningUserDuration, _goHome);
+    }
+  }
 
   @override
   void dispose() {
+    _autoAdvanceTimer?.cancel();
     _controller.dispose();
     super.dispose();
+  }
+
+  void _goHome() {
+    if (!mounted) return;
+    Navigator.of(context).pushReplacementNamed(AppRoutes.home);
+  }
+
+  void _skipToHome() {
+    _autoAdvanceTimer?.cancel();
+    _goHome();
   }
 
   void _nextPage() {
@@ -83,7 +116,7 @@ class _SplashScreenState extends State<SplashScreen> {
   }
 
   void _getStarted() {
-    Navigator.of(context).pushReplacementNamed(AppRoutes.cameraPermission);
+    Navigator.of(context).pushReplacementNamed(AppRoutes.auth);
   }
 
   @override
@@ -100,39 +133,48 @@ class _SplashScreenState extends State<SplashScreen> {
               child: Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 600),
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: ScrollConfiguration(
-                          behavior: ScrollConfiguration.of(context).copyWith(
-                            dragDevices: {
-                              PointerDeviceKind.touch,
-                              PointerDeviceKind.mouse,
-                            },
-                          ),
-                          child: PageView.builder(
-                            controller: _controller,
-                            itemCount: 4,
-                            onPageChanged: (i) =>
-                                setState(() => _currentPage = i),
-                            itemBuilder: (context, i) => _buildPage(i),
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 48,
-                        child: _buildFooter(),
-                      ),
-                    ],
-                  ),
+                  child: _isReturningUser
+                      ? _buildReturningUserView()
+                      : _buildFirstLaunchCarousel(),
                 ),
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  /// Brief branding-only beat — tap anywhere to skip the remaining wait.
+  Widget _buildReturningUserView() {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _skipToHome,
+      child: _buildBrandingPage(),
+    );
+  }
+
+  Widget _buildFirstLaunchCarousel() {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: ScrollConfiguration(
+            behavior: ScrollConfiguration.of(context).copyWith(
+              dragDevices: {
+                PointerDeviceKind.touch,
+                PointerDeviceKind.mouse,
+              },
+            ),
+            child: PageView.builder(
+              controller: _controller,
+              itemCount: 4,
+              onPageChanged: (i) => setState(() => _currentPage = i),
+              itemBuilder: (context, i) => _buildPage(i),
+            ),
+          ),
+        ),
+        Positioned(left: 0, right: 0, bottom: 48, child: _buildFooter()),
+      ],
     );
   }
 
@@ -151,8 +193,8 @@ class _SplashScreenState extends State<SplashScreen> {
             borderRadius: BorderRadius.circular(24),
             child: Image.asset(
               'assets/images/signalink_logo.png',
-              width: 120,
-              height: 120,
+              width: 160,
+              height: 160,
               fit: BoxFit.cover,
             ),
           ),

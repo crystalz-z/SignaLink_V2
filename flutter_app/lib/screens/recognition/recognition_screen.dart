@@ -5,10 +5,12 @@ import 'dart:typed_data';
 import 'package:camera/camera.dart';
 import 'package:camera_platform_interface/camera_platform_interface.dart';
 import 'package:camera_windows/camera_windows.dart';
-import 'package:flutter/foundation.dart' show compute, kDebugMode;
+import 'package:flutter/foundation.dart' show compute, debugPrint, kDebugMode;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hand_landmarker/hand_landmarker.dart' show Landmark;
+import '../../core/routes/app_routes.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_status_colors.dart';
 import '../../models/settings_models.dart';
@@ -18,10 +20,11 @@ import '../../providers/history_provider.dart';
 import '../../providers/letter_capture_log_provider.dart';
 import '../../providers/recognition_provider.dart';
 import '../../providers/settings_provider.dart';
+import '../../services/camera_permission.dart';
 import '../../services/frame_inference_isolate.dart' show encodePreviewJpeg;
 import '../../services/recognition_router.dart';
 import '../../services/recognition_service.dart' show FrameRecognition;
-import '../../widgets/app_bottom_nav.dart';
+import '../camera_error/camera_error_screen.dart';
 import '../../widgets/captured_frame_strip.dart';
 import '../../widgets/confidence_bar.dart';
 import '../../widgets/corner_guides.dart';
@@ -43,12 +46,14 @@ class RecognitionScreen extends ConsumerStatefulWidget {
 class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
   final RecognitionRouter _recognitionService = RecognitionRouter();
 
-  // Was 250ms — too aggressive for budget hardware (e.g. Exynos 850-class
-  // devices): the camera stream, inference, and UI were all competing for
-  // the same limited CPU, showing up as visible preview lag. 600ms still
-  // feels responsive for a sustained-hold gesture gate (the hold itself
-  // takes 1.5s) while cutting inference frequency by more than half.
-  static const _inferenceThrottle = Duration(milliseconds: 600);
+  // 300-400ms is the target range on the current reference hardware (Redmi
+  // Note 14 5G / Dimensity 7025 Ultra) — fast enough that the GPU-delegate
+  // landmark pipeline comfortably keeps up, snappier than the 600ms this
+  // was previously raised to for budget hardware (e.g. Exynos 850-class
+  // devices). Do not drop below 250ms: thermal/battery drain from
+  // sustained inference starts outweighing the responsiveness gain well
+  // before that point.
+  static const _inferenceThrottle = Duration(milliseconds: 350);
   static const _captureSustainDuration = Duration(milliseconds: 1500);
   // How long a single off-class/low-confidence frame is tolerated before
   // the streak actually resets — one noisy inference cycle (~250ms) was
@@ -59,6 +64,13 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
   bool _busy = false;
   bool _initializing = true;
   DateTime? _lastInferenceAt;
+  bool _cameraInitializationRetryUsed = false;
+
+  /// Every camera the device reported, cached from [_init] — used by
+  /// [_flipCamera] to find the opposite-facing camera without re-querying,
+  /// and to decide whether the flip button should even show (hidden when
+  /// there's only one lens direction available).
+  List<CameraDescription> _cameras = [];
 
   /// Raw hand landmark points from the most recent frame — see
   /// [RecognitionRouter.lastLandmarks]. Debug/visual-alignment overlay only
@@ -91,6 +103,22 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
   // pubspec.yaml for why this fork is pinned to a specific commit.
   StreamSubscription<FrameAvailabledEvent>? _windowsFrameSub;
 
+  // Serializes camera teardown against the next instance's init across
+  // screen navigations. State.dispose() can't be async (Flutter's widget
+  // lifecycle forbids awaiting inside it), so it used to fire the
+  // controller's disposal with `unawaited()` and return immediately.
+  // Navigating Home -> Recognition -> Home -> Recognition quickly enough
+  // meant the new instance's CameraController.initialize() could run
+  // before the previous instance's controller.dispose() had actually
+  // released the native camera handle. On Windows that race surfaces as
+  // "Camera unavailable: The remote procedure call failed." rather than a
+  // clearer busy/in-use error, since Media Foundation doesn't like two
+  // sessions touching the same capture device at once. This is `static`
+  // (shared across instances, not per-instance state) specifically so the
+  // *next* instance's [_init] can await the *previous* instance's
+  // in-flight teardown before touching the camera at all.
+  static Future<void>? _pendingCameraDispose;
+
   @override
   void initState() {
     super.initState();
@@ -99,7 +127,29 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
 
   Future<void> _init() async {
     try {
+      // Wait for any previous instance's camera teardown to actually
+      // finish before creating a new CameraController — see
+      // _pendingCameraDispose's doc comment for why this matters on
+      // Windows specifically. A failed prior disposal shouldn't block this
+      // instance's own init, so its error (if any) is swallowed here.
+      try {
+        await _pendingCameraDispose;
+      } catch (_) {}
+
       await _recognitionService.load();
+
+      // Checked *before* touching the camera at all: CameraController's own
+      // initialize() has its own internal Android permission-request logic
+      // that fires whenever permission isn't yet granted, independent of
+      // this check. Without this, _initializeFirstWorkingCamera()'s
+      // candidate loop below could trigger that native prompt once per
+      // camera candidate tried. See camera_permission.dart.
+      if (!await ensureCameraPermission()) {
+        throw CameraException(
+          'cameraPermissionDenied',
+          'Camera permission was not granted.',
+        );
+      }
 
       final cameras = await availableCameras();
       if (kDebugMode) {
@@ -114,6 +164,7 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
       if (cameras.isEmpty) {
         throw CameraException('noCameraFound', 'No camera was detected.');
       }
+      _cameras = cameras;
 
       // Prefer a back camera if one is reported, but don't assume one
       // exists or that it's actually usable: some sources (a desktop with
@@ -132,6 +183,8 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
       // is a strong suspect for systematic (not random) misclassification,
       // since it would feed the model a mirror-flipped hand relative to
       // what it was trained on.
+      _cameraInitializationRetryUsed = false;
+
       final ordered = [
         ...cameras.where((c) => c.lensDirection == CameraLensDirection.back),
         ...cameras.where((c) => c.lensDirection != CameraLensDirection.back),
@@ -156,8 +209,12 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
       setState(() => _initializing = false);
     } catch (e) {
       if (!mounted) return;
-      ref.read(recognitionProvider.notifier).setError(_friendlyError(e));
-      setState(() => _initializing = false);
+      if (_isCameraInitializationError(e)) {
+        await _showCameraErrorDialog();
+      } else {
+        ref.read(recognitionProvider.notifier).setError(_friendlyError(e));
+      }
+      if (mounted) setState(() => _initializing = false);
     }
   }
 
@@ -177,13 +234,50 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
     throw CameraException('noCameraFound', 'No camera was detected.');
   }
 
-  /// Maps the Settings screen's Camera Quality choice to the `camera`
-  /// plugin's resolution enum.
-  ResolutionPreset _resolutionFor(CameraQuality quality) => switch (quality) {
-    CameraQuality.sd => ResolutionPreset.low,
-    CameraQuality.hd => ResolutionPreset.high,
-    CameraQuality.fhd => ResolutionPreset.veryHigh,
-  };
+  bool _isCameraInitializationError(Object error) {
+    final text = error.toString().toLowerCase();
+    return error is CameraException ||
+        text.contains('camera') ||
+        text.contains('remote procedure call') ||
+        text.contains('rpc');
+  }
+
+  bool _isRpcCameraFailure(Object error) {
+    final text = error.toString().toLowerCase();
+    if (error is CameraException) {
+      final description = (error.description ?? '').toLowerCase();
+      return description.contains('remote procedure call') ||
+          description.contains('rpc');
+    }
+    return text.contains('remote procedure call') ||
+        text.contains('rpc') ||
+        text.contains('media foundation');
+  }
+
+  Future<void> _showCameraErrorDialog() async {
+    if (!mounted) return;
+    await CameraErrorDialog.show(
+      context,
+      onRetry: () async {
+        if (!mounted) return;
+        Navigator.of(context).pop();
+        if (mounted) {
+          setState(() => _initializing = true);
+          await _init();
+        }
+      },
+    );
+  }
+
+  /// Always requests the highest resolution preset regardless of the
+  /// Settings screen's Camera Quality choice — low/medium presets were
+  /// producing visibly pixelated preview frames on the reference hardware.
+  /// [quality] is intentionally unused; kept as a parameter so the
+  /// `ref.listen(settingsProvider.select((s) => s.cameraQuality), ...)`
+  /// live-reinit hook in [build] still compiles/works unchanged even though
+  /// it no longer affects the actual resolution.
+  ResolutionPreset _resolutionFor(CameraQuality quality) =>
+      ResolutionPreset.high;
 
   Future<CameraController> _initializeCamera(CameraDescription camera) async {
     _recognitionService.sensorOrientation = camera.sensorOrientation;
@@ -195,15 +289,84 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
     );
     try {
       await controller.initialize();
+      if (kDebugMode) {
+        debugPrint(
+          '[CAMERA-INIT] platform=${Platform.operatingSystem} '
+          'previewSize=${controller.value.previewSize} '
+          'aspectRatio=${controller.value.aspectRatio}',
+        );
+      }
       return controller;
     } catch (e) {
-      // Dispose the failed attempt's native camera engine before trying the
-      // next candidate — otherwise its still-live resources can interfere
-      // with initializing the next camera in the same process.
       await controller.dispose();
+      if (_isRpcCameraFailure(e) && !_cameraInitializationRetryUsed) {
+        _cameraInitializationRetryUsed = true;
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        return _initializeCamera(camera);
+      }
       rethrow;
     }
   }
+
+  /// Disposes the current controller and creates a fresh one at
+  /// [newDescription], preserving stream/pause state. `CameraController`
+  /// has no "swap description/resolution in place" API, so this dispose
+  /// -then-reinitialize dance is shared by both callers that need to
+  /// rebuild the controller mid-session: the Camera Quality live-reinit
+  /// ([_reinitializeCameraForQualityChange]) and the front/back flip button
+  /// ([_flipCamera]).
+  Future<void> _swapController(CameraDescription newDescription) async {
+    final oldController = _controller;
+    if (oldController == null || !oldController.value.isInitialized) return;
+
+    final wasStreaming = !ref.read(recognitionProvider).isPaused;
+
+    await _stopStreaming(oldController);
+    await oldController.dispose();
+    if (!mounted) return;
+    setState(() => _controller = null);
+
+    _cameraInitializationRetryUsed = false;
+    try {
+      final newController = await _initializeCamera(newDescription);
+      if (!mounted) {
+        await newController.dispose();
+        return;
+      }
+      setState(() => _controller = newController);
+      if (wasStreaming) {
+        await _startStreaming(newController);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ref.read(recognitionProvider.notifier).setError(_friendlyError(e));
+    }
+  }
+
+  /// See the `ref.listen` call in [build] — rebuilds the controller at the
+  /// same [CameraDescription] whenever the Camera Quality setting changes.
+  Future<void> _reinitializeCameraForQualityChange() async {
+    final description = _controller?.description;
+    if (description == null) return;
+    await _swapController(description);
+  }
+
+  /// Switches to the opposite-facing camera (front↔back). No-op if only one
+  /// lens direction is available — see [_hasMultipleCameras], which also
+  /// gates whether the flip button is even shown.
+  Future<void> _flipCamera() async {
+    final current = _controller?.description;
+    if (current == null) return;
+    final next = _cameras.firstWhere(
+      (c) => c.lensDirection != current.lensDirection,
+      orElse: () => current,
+    );
+    if (next == current) return;
+    await _swapController(next);
+  }
+
+  bool get _hasMultipleCameras =>
+      _cameras.map((c) => c.lensDirection).toSet().length > 1;
 
   String _friendlyError(Object e) {
     if (e is CameraException) {
@@ -264,16 +427,72 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
     );
   }
 
-  /// The spelled-word card: shows the letters captured so far as live text
-  /// (not just the thumbnail strip), with actions to save the finished word
-  /// to History or clear it and start over. Reads/writes
-  /// [currentWordProvider], which [_handleLockedInLetter] updates as
+  /// The spelled-sentence card: shows the letters captured so far as live
+  /// text (not just the thumbnail strip). Save/Clear now live in
+  /// [_buildSentenceActionButtons] instead, pinned outside the scrollable
+  /// content area — see [build]'s doc comment on why they were split apart
+  /// (buttons must never scroll off-screen; the text itself is capped and
+  /// scrolls internally if a sentence gets long). Reads
+  /// [currentWordProvider] (name unchanged — this is a UI copy rename, not
+  /// a data-model rename), which [_handleLockedInLetter] updates as
   /// letters/del/space lock in.
-  Widget _buildCurrentWordCard(
+  Widget _buildCurrentSentenceCard(
     BuildContext context,
     ThemeData theme,
-    double cardPadding,
-  ) {
+    double cardPadding, {
+    required double maxHeight,
+  }) {
+    final currentWord = ref.watch(currentWordProvider);
+    final hasContent = !currentWord.isEmpty;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: Container(
+        width: double.infinity,
+        padding: EdgeInsets.all(cardPadding),
+        decoration: BoxDecoration(
+          color: theme.cardTheme.color,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'CURRENT SENTENCE',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium,
+            ),
+            const SizedBox(height: 8),
+            // A long sentence scrolls internally within the card's capped
+            // height rather than growing the card (and pushing Save/Clear
+            // around) or clipping the tail silently.
+            Flexible(
+              child: SingleChildScrollView(
+                child: Text(
+                  hasContent
+                      ? currentWord.text
+                      : 'Start signing to spell a sentence…',
+                  style: hasContent
+                      ? theme.textTheme.headlineMedium
+                      : theme.textTheme.bodyMedium,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Save/Clear — split out from [_buildCurrentSentenceCard] so they can be
+  /// pinned outside the scrollable content column (see [build]) instead of
+  /// living inside a card whose height is capped/scrollable; a button
+  /// anchored inside scrolling content risks being scrolled out of view,
+  /// which is exactly what "Ensure Save/Clear buttons are never pushed
+  /// off-screen" rules out.
+  Widget _buildSentenceActionButtons(BuildContext context) {
     final currentWord = ref.watch(currentWordProvider);
     final hasContent = !currentWord.isEmpty;
 
@@ -282,61 +501,80 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
           .read(historyProvider.notifier)
           .add(currentWord.text, currentWord.averageConfidence ?? 0.0);
       ref.read(currentWordProvider.notifier).clear();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Word saved to History')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sentence saved to History')),
+      );
     }
 
     void clearWord() => ref.read(currentWordProvider.notifier).clear();
 
-    return Container(
-      width: double.infinity,
-      padding: EdgeInsets.all(cardPadding),
-      decoration: BoxDecoration(
-        color: theme.cardTheme.color,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'CURRENT WORD',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelMedium,
+    return Row(
+      children: [
+        Expanded(
+          child: SizedBox(
+            height: 52,
+            child: OutlinedButton(
+              onPressed: hasContent ? clearWord : null,
+              style: OutlinedButton.styleFrom(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(26),
+                ),
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    onPressed: hasContent ? clearWord : null,
-                    icon: const Icon(Icons.close_rounded),
-                    tooltip: 'Clear word',
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  IconButton(
-                    onPressed: hasContent ? saveWord : null,
-                    icon: const Icon(Icons.check_circle_rounded),
-                    tooltip: 'Save word to History',
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ],
+              child: const Text('Clear'),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: SizedBox(
+            height: 52,
+            child: ElevatedButton(
+              onPressed: hasContent ? saveWord : null,
+              style: ElevatedButton.styleFrom(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(26),
+                ),
               ),
-            ],
+              child: const Text('Save'),
+            ),
           ),
-          const SizedBox(height: 8),
-          Text(
-            hasContent ? currentWord.text : 'Start signing to spell a word…',
-            style: hasContent
-                ? theme.textTheme.headlineMedium
-                : theme.textTheme.bodyMedium,
-          ),
-        ],
-      ),
+        ),
+      ],
     );
+  }
+
+  /// The predicted-letter card's icon-box content. For "del"/"space" — not
+  /// real letters, so a big glyph reads as a mistake — shows the matching
+  /// reference image from assets/images/signs/ if one exists (same asset
+  /// set Learn Signs uses), falling back to an icon if it doesn't (same
+  /// errorBuilder pattern Learn Signs' _SignCard already uses). Anything
+  /// else is a real letter, shown as before.
+  Widget _buildPredictedIcon(
+    String letter,
+    Color color,
+    TextStyle? letterStyle,
+  ) {
+    switch (letter) {
+      case 'del':
+        return Image.asset(
+          'assets/images/signs/del.png',
+          fit: BoxFit.contain,
+          errorBuilder: (context, error, stackTrace) =>
+              Icon(Icons.backspace_rounded, color: color, size: 28),
+        );
+      case 'space':
+        return Image.asset(
+          'assets/images/signs/space.png',
+          fit: BoxFit.contain,
+          errorBuilder: (context, error, stackTrace) =>
+              Icon(Icons.space_bar_rounded, color: color, size: 28),
+        );
+      default:
+        return FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(letter, maxLines: 1, style: letterStyle),
+        );
+    }
   }
 
   Widget _buildLiveBadge(BuildContext context, bool isPaused) {
@@ -427,7 +665,10 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
   Future<void> _updateCaptureGate(FrameRecognition frame) async {
     final letter = frame.result.letter;
     final confidence = frame.result.confidence;
-    final threshold = ref.read(settingsProvider).sensitivity.confidenceThreshold;
+    final threshold = ref
+        .read(settingsProvider)
+        .sensitivity
+        .confidenceThreshold;
     final qualifies =
         confidence >= threshold && !_excludedFromCapture.contains(letter);
     final now = DateTime.now();
@@ -474,6 +715,13 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
     double confidence,
     Uint8List previewRgbBytes,
   ) async {
+    if (ref.read(settingsProvider).hapticFeedback) {
+      // Called directly on the main/UI isolate — _handleLockedInLetter is
+      // invoked synchronously from the frame-result callback chain, never
+      // from a background Isolate, so this reaches the platform channel
+      // without any isolate hop.
+      HapticFeedback.mediumImpact();
+    }
     ref.read(letterCaptureLogProvider.notifier).log(letter, confidence);
 
     if (letter == 'del') {
@@ -535,24 +783,292 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
     _windowsFrameSub?.cancel();
     _errorSub?.cancel();
     if (controller != null) {
-      if (controller.value.isStreamingImages) {
-        controller.stopImageStream();
-      }
-      controller.dispose();
+      _controller = null;
+      // Tracked (not just fire-and-forgotten via unawaited) so the next
+      // instance's _init() can await this actually finishing — see
+      // _pendingCameraDispose's doc comment.
+      _pendingCameraDispose = _disposeController(controller);
     }
     _recognitionService.dispose();
     super.dispose();
   }
 
+  Future<void> _disposeController(CameraController controller) async {
+    if (controller.value.isStreamingImages) {
+      await controller.stopImageStream();
+    }
+    await controller.dispose();
+  }
+
+  /// The predicted-letter card, or the idle/error placeholder in its place
+  /// — wrapped in its own [Consumer] so watching [recognitionProvider]
+  /// (whose `result` field updates on every throttled inference tick, ~3x/
+  /// second) only rebuilds this card, not the camera preview Stack, corner
+  /// guides, or anything else in [build]. Previously `result`/`isPaused`
+  /// were read via a single `ref.watch(recognitionProvider)` at the top of
+  /// `build`, so every prediction tick rebuilt the *entire* screen —
+  /// wasted work the camera texture and corner-guide painter don't need to
+  /// repeat on a timer they have nothing to do with.
+  Widget _buildPredictionCard(
+    ThemeData theme,
+    ColorScheme colorScheme,
+    double cardPadding,
+    double letterBoxSize,
+    bool isCompact,
+  ) {
+    return Consumer(
+      builder: (context, ref, _) {
+        final state = ref.watch(recognitionProvider);
+        final result = state.result;
+        // "nothing" (no hand detected) hides the predicted-letter card
+        // entirely rather than showing it with a "nothing" glyph — the
+        // idle placeholder below covers that state instead. A genuine
+        // null result (before the very first inference, or an error)
+        // still shows that placeholder with its own status message.
+        final showPredictedCard = result != null && result.letter != 'nothing';
+
+        if (!showPredictedCard) {
+          return Container(
+            width: double.infinity,
+            padding: EdgeInsets.all(cardPadding),
+            decoration: BoxDecoration(
+              color: theme.cardTheme.color,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              state.error ??
+                  (_initializing
+                      ? 'Starting camera and loading model…'
+                      : 'Hold a sign steady in the frame to recognize it.'),
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium,
+            ),
+          );
+        }
+
+        // No ConstrainedBox/maxHeight here on purpose: this used to be
+        // capped at a fixed 116px, but the icon row (up to 56px tall) +
+        // 10px gap + the confidence bar (label row + gap + track, ~36px) +
+        // top/bottom card padding (up to 40px) adds up to ~140-150px on
+        // every single render where a letter is actually predicted — the
+        // cap wasn't a rare-case safety net, it was undersized for the
+        // card's normal content and threw a bottom overflow (visually
+        // pinned to the ConfidenceBar row, its last/lowest child) every
+        // time a prediction appeared. This card's content is inherently
+        // bounded (one letter/icon, two short fixed labels, one bar) with
+        // no user-supplied text that can grow unboundedly — unlike the
+        // current-sentence card below, it doesn't need an artificial cap;
+        // mainAxisSize.min sizes it to its real content, and the
+        // SingleChildScrollView wrapping the whole content column (see
+        // build()) is still there as the actual safety net if a device's
+        // text-scale setting ever pushes it taller than expected.
+        return Container(
+          width: double.infinity,
+          padding: EdgeInsets.all(cardPadding),
+          decoration: BoxDecoration(
+            color: theme.cardTheme.color,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: letterBoxSize,
+                    height: letterBoxSize,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: colorScheme.primary.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: _buildPredictedIcon(
+                      result.letter,
+                      colorScheme.primary,
+                      theme.textTheme.headlineLarge?.copyWith(
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                  SizedBox(width: isCompact ? 10 : 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Predicted Letter',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                        Text(
+                          result.letter,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.headlineMedium,
+                        ),
+                      ],
+                    ),
+                  ),
+                  _buildLockIndicator(
+                    context,
+                    locked:
+                        _sustainedCaptured &&
+                        _sustainedLetter == result.letter,
+                    compact: isCompact,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              ConfidenceBar(confidence: result.confidence),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// Captured-signs gallery, wrapped in its own [Consumer] for the same
+  /// reason as [_buildPredictionCard]: [capturedFramesProvider] only
+  /// changes on an actual capture-gate lock-in (infrequent), but reading
+  /// it via a top-level `ref.watch` still coupled the whole screen's
+  /// rebuild to it. Returns [SizedBox.shrink] when empty so the caller
+  /// doesn't need its own visibility check.
+  Widget _buildCapturedGallery(ThemeData theme) {
+    return Consumer(
+      builder: (context, ref, _) {
+        final capturedFrames = ref.watch(capturedFramesProvider);
+        if (capturedFrames.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Text(
+              'CAPTURED SIGNS',
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: theme.textTheme.labelMedium?.color?.withValues(
+                  alpha: 0.6,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            CapturedFrameStrip(frames: capturedFrames),
+          ],
+        );
+      },
+    );
+  }
+
+  /// The camera preview area: fills its entire container edge-to-edge at
+  /// the camera's native aspect ratio via a manual cover-fit (ClipRect +
+  /// OverflowBox + FittedBox(fit: cover) around a tightly-sized SizedBox)
+  /// rather than [AspectRatio]'s letterbox/pillarbox behavior — that
+  /// previously left visible gaps above/below (or left/right) the preview
+  /// whenever the container's aspect ratio didn't exactly match the
+  /// camera's. `CameraPreview` sizes its texture via its own internal
+  /// `AspectRatio`, which only has room to act when given *loose*
+  /// constraints — a `SizedBox` gives *tight* ones, so whatever width/
+  /// height this box declares is what the texture gets stretched to fill,
+  /// correct aspect ratio or not. That's why getting the box dimensions
+  /// right per-platform matters, not just cosmetic:
+  ///  - Android/iOS: `previewSize` is reported in the sensor's landscape
+  ///    orientation regardless of how the app is displaying it, so width/
+  ///    height must be swapped or the box ends up the wrong way round.
+  ///  - Windows: `camera_windows_patched` reports `previewSize` as the
+  ///    literal negotiated Media Foundation frame width/height (e.g.
+  ///    1280x720) — a webcam has no sensor-orientation-vs-display concept
+  ///    the way a phone camera does, so there is nothing to unswap.
+  ///    Applying the Android swap here anyway fed a landscape-shaped
+  ///    texture into a portrait-shaped tight box, which is what was
+  ///    actually causing the severe horizontal stretch on Windows (not a
+  ///    bad `aspectRatio` value or a FittedBox/cover bug — cover-fit only
+  ///    ever scales uniformly and crops; it can't distort on its own).
+  /// Corner guides and the landmark overlay are siblings *inside* this
+  /// same box (before the cover scaling) so they're painted in the same
+  /// coordinate space `CameraPreview` itself renders in, and a
+  /// `Positioned.fill` around the whole thing (see [build]) lines guides
+  /// up exactly with the visible edges since cover-fit — unlike
+  /// letterboxing — never leaves a gap between the container and the
+  /// rendered preview.
+  Widget _buildCameraFill({
+    required CameraController controller,
+    required bool mirror,
+    required ColorScheme colorScheme,
+    required bool showLandmarkOverlay,
+  }) {
+    final previewSize = controller.value.previewSize;
+    if (previewSize == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final boxWidth = Platform.isWindows ? previewSize.width : previewSize.height;
+    final boxHeight = Platform.isWindows ? previewSize.height : previewSize.width;
+    return ClipRect(
+      child: OverflowBox(
+        alignment: Alignment.center,
+        child: FittedBox(
+          fit: BoxFit.cover,
+          child: SizedBox(
+            width: boxWidth,
+            height: boxHeight,
+            child: Transform(
+              alignment: Alignment.center,
+              transform: mirror
+                  ? Matrix4.diagonal3Values(-1.0, 1.0, 1.0)
+                  : Matrix4.identity(),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Isolated in its own repaint boundary so the landmark
+                  // overlay's CustomPaint (which repaints on every
+                  // throttled inference cycle as points move) doesn't
+                  // force the camera texture layer to also repaint, and
+                  // vice versa.
+                  RepaintBoundary(child: CameraPreview(controller)),
+                  if (showLandmarkOverlay && _lastLandmarks != null)
+                    CustomPaint(
+                      painter: _LandmarkPainter(
+                        _lastLandmarks!,
+                        colorScheme.primary,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    // Live-applies a Camera Quality change made in Settings while this
+    // screen is already active, instead of only taking effect on the next
+    // full re-init (e.g. leaving and reopening this tab). ref.listen only
+    // fires on genuine changes after this subscription is registered, so
+    // this never fires from the initial build.
+    ref.listen(settingsProvider.select((s) => s.cameraQuality), (
+      previous,
+      next,
+    ) {
+      _reinitializeCameraForQualityChange();
+    });
+
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final state = ref.watch(recognitionProvider);
-    final result = state.result;
+    // .select() rather than a full ref.watch(recognitionProvider): isPaused
+    // is the only field this level of the tree needs (for the paused
+    // overlay, the Live/Paused badge, and the Pause/Resume button label),
+    // so a change to `result` (every inference tick) or `error` doesn't
+    // rebuild any of this — see _buildPredictionCard for where `result`
+    // actually gets watched.
+    final isPaused = ref.watch(recognitionProvider.select((s) => s.isPaused));
     final controller = _controller;
     final cameraReady = controller != null && controller.value.isInitialized;
-    final capturedFrames = ref.watch(capturedFramesProvider);
+    final settings = ref.watch(settingsProvider);
 
     // Sizes below were tuned against a ~412dp-wide reference device. Below
     // ~400dp logical width (e.g. a 720px-wide HD+ phone, roughly
@@ -567,250 +1083,186 @@ class _RecognitionScreenState extends ConsumerState<RecognitionScreen> {
     final screenPadding = isCompact ? 14.0 : 20.0;
     final cardPadding = isCompact ? 16.0 : 20.0;
     final letterBoxSize = isCompact ? 44.0 : 56.0;
+    // Available height varies a lot more across "small phone" vs "tall
+    // phone" vs "Windows window" than width does, so these are sized off
+    // the actual viewport height rather than a fixed constant — capped
+    // low enough that even a short window (a resized Windows app, or a
+    // phone in a multi-window split) can fit predicted-letter card +
+    // gallery + sentence card + buttons without the SingleChildScrollView
+    // safety net below ever actually needing to engage.
+    final viewportHeight = MediaQuery.sizeOf(context).height;
+    final sentenceCardMaxHeight = (viewportHeight * 0.13).clamp(72.0, 120.0);
 
     return Scaffold(
+      // Bottom nav is deliberately hidden on this screen entirely — the
+      // back arrow below is the only way out, keeping the layout focused
+      // on the capped-height camera preview and the cards beneath it.
+      bottomNavigationBar: null,
       appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () =>
+              Navigator.of(context).pushReplacementNamed(AppRoutes.home),
+        ),
         title: const Text('ASL Recognition'),
         actions: [
+          // Moved here from an overlay atop the camera preview: any
+          // position over the preview risks colliding with the corner
+          // guides at some screen size, and the header is the one place
+          // guaranteed never to overlap them. Front/back is an Android
+          // lens concept — on Windows a webcam has no such distinction,
+          // so this never shows there even if the OS happens to report
+          // more than one capture device.
+          if (!Platform.isWindows && _hasMultipleCameras)
+            IconButton(
+              icon: const Icon(Icons.flip_camera_ios_rounded),
+              tooltip: 'Switch camera',
+              onPressed: _flipCamera,
+            ),
           Padding(
             padding: const EdgeInsets.only(right: 16),
-            child: Center(child: _buildLiveBadge(context, state.isPaused)),
+            child: Center(child: _buildLiveBadge(context, isPaused)),
           ),
         ],
       ),
-      body: SafeArea(
-        child: Padding(
-          padding: EdgeInsets.all(screenPadding),
-          child: Column(
-            children: [
-              // Camera and the content below it are both given a bounded
-              // share of the available height (flex) rather than letting
-              // the content below size itself naturally and unboundedly:
-              // with the old plain-Column layout, the predicted-letter
-              // card, Captured Signs strip, and buttons could together
-              // exceed the screen height with nothing to absorb the
-              // overflow. Now the bottom section scrolls internally
-              // instead, so it can never overflow the screen no matter how
-              // much is visible at once.
-              Expanded(
-                flex: 5,
-                child: Stack(
-                  children: [
-                    Container(
-                      width: double.infinity,
-                      clipBehavior: Clip.antiAlias,
-                      decoration: BoxDecoration(
-                        color: AppColors.cameraBackdrop,
-                        borderRadius: BorderRadius.circular(24),
-                      ),
-                      child: cameraReady
-                          ? FittedBox(
-                              fit: BoxFit.cover,
-                              child: SizedBox(
-                                width: controller.value.previewSize?.height,
-                                height: controller.value.previewSize?.width,
-                                // The landmark overlay is a sibling *inside*
-                                // this same SizedBox/FittedBox, not stacked
-                                // on top of it from outside — that way it
-                                // gets scaled and cropped by the exact same
-                                // cover-fit transform as CameraPreview
-                                // itself, so painting landmarks with plain
-                                // [0,1]-normalized coordinates × this
-                                // SizedBox's own size lines up correctly
-                                // without having to reimplement the cover
-                                // math by hand.
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    CameraPreview(controller),
-                                    if (_lastLandmarks != null)
-                                      CustomPaint(
-                                        painter: _LandmarkPainter(
-                                          _lastLandmarks!,
-                                          colorScheme.primary,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            )
-                          : Center(
-                              child: _initializing
-                                  ? const CircularProgressIndicator()
-                                  : Icon(
-                                      Icons.videocam_off_rounded,
-                                      color: Colors.white.withValues(
-                                        alpha: 0.25,
-                                      ),
-                                      size: 64,
-                                    ),
-                            ),
-                    ),
-                    Positioned.fill(
-                      child: CornerGuides(
-                        color: colorScheme.primary.withValues(alpha: 0.9),
-                      ),
-                    ),
-                    if (state.isPaused)
-                      Positioned.fill(
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.55),
-                            borderRadius: BorderRadius.circular(24),
+      body: Column(
+        children: [
+          // ~48% of the body height (was 50/50, then 45/55, then trimmed to
+          // 40/60 after real-device/Windows testing showed the content
+          // column below still overflowing; raised back to 48/52 once that
+          // overflow was fixed at its actual root cause — see
+          // _buildPredictionCard's doc comment — rather than by leaving the
+          // camera undersized) via a manual cover-fit rather than
+          // AspectRatio's letterbox/pillarbox, so the preview fills this
+          // whole area edge-to-edge with no gaps.
+          Expanded(
+            flex: 12,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Container(
+                    color: AppColors.cameraBackdrop,
+                    child: cameraReady
+                        ? _buildCameraFill(
+                            controller: controller,
+                            mirror:
+                                controller.description.lensDirection ==
+                                    CameraLensDirection.front &&
+                                !settings.mirrorCamera,
+                            colorScheme: colorScheme,
+                            showLandmarkOverlay: settings.showLandmarkOverlay,
+                          )
+                        : Center(
+                            child: _initializing
+                                ? const CircularProgressIndicator()
+                                : Icon(
+                                    Icons.videocam_off_rounded,
+                                    color: Colors.white.withValues(alpha: 0.25),
+                                    size: 64,
+                                  ),
                           ),
-                          child: const Center(
-                            child: Text(
-                              'PAUSED',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 20,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 2,
-                              ),
-                            ),
+                  ),
+                ),
+                // Sized to the exact same box as the preview fill above —
+                // cover-fit means that box always exactly matches the
+                // visible preview edges (no letterbox gap to overshoot),
+                // so this now lines up correctly without needing to be
+                // nested inside the preview's own widget tree.
+                if (cameraReady)
+                  Positioned.fill(
+                    child: CornerGuides(
+                      color: colorScheme.primary.withValues(alpha: 0.9),
+                    ),
+                  ),
+                if (isPaused)
+                  Positioned.fill(
+                    child: Container(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      child: const Center(
+                        child: Text(
+                          'PAUSED',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 2,
                           ),
                         ),
                       ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 13,
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: EdgeInsets.all(screenPadding),
+                child: Column(
+                  children: [
+                    // A SingleChildScrollView safety net, not the primary
+                    // fit mechanism: the predicted-letter card and
+                    // gallery are height-capped and the sentence card is
+                    // capped to a fraction of the viewport (see
+                    // sentenceCardMaxHeight above), so in the normal case
+                    // nothing here actually needs to scroll. It's there
+                    // so a genuinely tiny viewport (a small phone in
+                    // landscape, or a hand-shrunk Windows window) degrades
+                    // to a scroll instead of an overflow banner, per "fix
+                    // sizing directly so everything fits without scroll —
+                    // wrap in SingleChildScrollView only if content
+                    // genuinely can't fit even after trimming."
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _buildPredictionCard(
+                              theme,
+                              colorScheme,
+                              cardPadding,
+                              letterBoxSize,
+                              isCompact,
+                            ),
+                            _buildCapturedGallery(theme),
+                            const SizedBox(height: 10),
+                            _buildCurrentSentenceCard(
+                              context,
+                              theme,
+                              cardPadding,
+                              maxHeight: sentenceCardMaxHeight,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    // Pinned outside the scrollable area above — see
+                    // _buildCurrentSentenceCard's doc comment — so these
+                    // can never be scrolled out of view.
+                    _buildSentenceActionButtons(context),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: _togglePause,
+                        icon: Icon(
+                          isPaused
+                              ? Icons.play_arrow_rounded
+                              : Icons.pause_rounded,
+                        ),
+                        label: Text(isPaused ? 'Resume' : 'Pause'),
+                      ),
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
-
-              Expanded(
-                flex: 4,
-                child: SingleChildScrollView(
-                  child: Column(
-                    children: [
-                      if (result != null)
-                        Container(
-                          width: double.infinity,
-                          padding: EdgeInsets.all(cardPadding),
-                          decoration: BoxDecoration(
-                            color: theme.cardTheme.color,
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Container(
-                                    width: letterBoxSize,
-                                    height: letterBoxSize,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: colorScheme.primary.withValues(
-                                        alpha: 0.15,
-                                      ),
-                                      borderRadius: BorderRadius.circular(16),
-                                    ),
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        result.letter,
-                                        maxLines: 1,
-                                        style: theme.textTheme.headlineLarge
-                                            ?.copyWith(
-                                              color: colorScheme.primary,
-                                            ),
-                                      ),
-                                    ),
-                                  ),
-                                  SizedBox(width: isCompact ? 10 : 16),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          'Predicted Letter',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: theme.textTheme.bodyMedium,
-                                        ),
-                                        Text(
-                                          result.letter,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: theme.textTheme.headlineMedium,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  _buildLockIndicator(
-                                    context,
-                                    locked:
-                                        _sustainedCaptured &&
-                                        _sustainedLetter == result.letter,
-                                    compact: isCompact,
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 16),
-                              ConfidenceBar(confidence: result.confidence),
-                            ],
-                          ),
-                        )
-                      else
-                        Container(
-                          width: double.infinity,
-                          padding: EdgeInsets.all(cardPadding),
-                          decoration: BoxDecoration(
-                            color: theme.cardTheme.color,
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(
-                            state.error ??
-                                (_initializing
-                                    ? 'Starting camera and loading model…'
-                                    : 'Hold a sign steady in the frame to recognize it.'),
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                        ),
-
-                      const SizedBox(height: 16),
-                      _buildCurrentWordCard(context, theme, cardPadding),
-
-                      if (capturedFrames.isNotEmpty) ...[
-                        const SizedBox(height: 16),
-                        Text(
-                          'CAPTURED SIGNS',
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: theme.textTheme.labelMedium?.color
-                                ?.withValues(alpha: 0.6),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        CapturedFrameStrip(frames: capturedFrames),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // Learn Signs used to live here too, but it's already reachable
-              // from the bottom nav bar — duplicating it here just crowded a
-              // screen that's already tight on narrower devices (see the
-              // 720px-wide-class layout fixes above).
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: _togglePause,
-                  icon: Icon(
-                    state.isPaused
-                        ? Icons.play_arrow_rounded
-                        : Icons.pause_rounded,
-                  ),
-                  label: Text(state.isPaused ? 'Resume' : 'Pause'),
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
+        ],
       ),
-      bottomNavigationBar: const AppBottomNav(currentIndex: 2),
     );
   }
 }
@@ -852,8 +1304,7 @@ class _LandmarkPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (landmarks.length < 21) return;
     final points = [
-      for (final lm in landmarks)
-        Offset(lm.x * size.width, lm.y * size.height),
+      for (final lm in landmarks) Offset(lm.x * size.width, lm.y * size.height),
     ];
 
     final linePaint = Paint()
@@ -867,11 +1318,16 @@ class _LandmarkPainter extends CustomPainter {
     final jointPaint = Paint()..color = Colors.white;
     final wristPaint = Paint()..color = Colors.redAccent;
     for (var i = 0; i < points.length; i++) {
-      canvas.drawCircle(points[i], i == 0 ? 7 : 4, i == 0 ? wristPaint : jointPaint);
+      canvas.drawCircle(
+        points[i],
+        i == 0 ? 7 : 4,
+        i == 0 ? wristPaint : jointPaint,
+      );
     }
   }
 
   @override
   bool shouldRepaint(covariant _LandmarkPainter oldDelegate) =>
-      !identical(oldDelegate.landmarks, landmarks) || oldDelegate.color != color;
+      !identical(oldDelegate.landmarks, landmarks) ||
+      oldDelegate.color != color;
 }
